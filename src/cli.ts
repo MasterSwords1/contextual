@@ -10,13 +10,13 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { kbCompaction } from "./compaction.js";
-import { canonical, provenanceOf, shrink, stale } from "./queries.js";
+import { canonical, provenanceOf, queryBindings, shrink, stale } from "./queries.js";
 import { keptTail, replay, type Session } from "./pi-session.js";
 import { HARNESS } from "./vocab.js";
 import { MemStore } from "./store.js";
 import { Studio, serve } from "./studio.js";
 import { validateAll } from "./validate.js";
-import { quarantineFor } from "./extract.js";
+import { quarantineFor, runExtraction } from "./extract.js";
 
 const [cmd, ...args] = process.argv.slice(2);
 const dir = (() => {
@@ -65,6 +65,10 @@ switch (cmd) {
     const kb = loadKb();
     const i = args.indexOf("--as-of");
     const facts = await canonical(kb, i >= 0 ? { asOf: args[i + 1] } : undefined);
+    if (args.includes("--json")) {
+      console.log(JSON.stringify(facts));
+      break;
+    }
     for (const f of facts) console.log(`${f.s} ${f.p} ${f.o}  (${HARNESS.receiptPrefix}${f.entryIds.join(", ")})`);
     break;
   }
@@ -190,6 +194,62 @@ switch (cmd) {
     }
     break;
   }
+  case "query": {
+    // Arbitrary SPARQL for the harness. The engine dereferences SERVICE/LOAD
+    // and can evaluate unbounded joins, so this is a ledger reader only.
+    const sparql = args.filter((a, i) => !a.startsWith("--") && !(i > 0 && args[i - 1] === "--dir")).join(" ");
+    if (/\b(SERVICE|LOAD|FROM|NAMED|WITH|INSERT|DELETE|CLEAR|DROP|CREATE|MOVE|COPY|ADD)\b/i.test(sparql)) {
+      console.error("query rejected: SERVICE, LOAD, FROM and SPARQL-update forms are not allowed");
+      process.exit(1);
+    }
+    const bindings: any = await queryBindings(loadKb(), sparql);
+    const timer = setTimeout(() => {
+      try {
+        bindings.destroy?.(new Error("query timeout (5s)"));
+      } catch {
+        /* already finished */
+      }
+    }, 5000);
+    const rows: Record<string, string>[] = [];
+    let truncated = false;
+    try {
+      for await (const row of bindings) {
+        if (rows.length >= 25) {
+          truncated = true;
+          break;
+        }
+        const r: Record<string, string> = {};
+        for (const [k, v] of row) r[k.value] = v.value;
+        rows.push(r);
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+    console.log(JSON.stringify({ rows, truncated }));
+    break;
+  }
+  case "compact-context": {
+    // The harness compaction hook: kept transcript on stdin, summary JSON out.
+    const keptText = readFileSync(0, "utf8").trim();
+    const result = await kbCompaction(loadKb(), keptText ? { keptText } : {});
+    console.log(JSON.stringify(result));
+    break;
+  }
+  case "extract": {
+    // The harness extraction path: request JSON on stdin (session, entryIds,
+    // candidates, extractorName), run the gates, save, report JSON out.
+    const req = JSON.parse(readFileSync(0, "utf8"));
+    const kb = loadKb();
+    const report = await runExtraction(kb, {
+      session: String(req.session),
+      entryIds: new Set<string>(req.entryIds ?? []),
+      candidates: req.candidates ?? [],
+      extractorName: req.extractorName,
+    });
+    await kb.save(dir);
+    console.log(JSON.stringify(report));
+    break;
+  }
   default:
-    console.log("commands: load | knowledge | audit [s p o] | validate <session.jsonl> | compact <session.jsonl> | studio [port] | why <subject>");
+    console.log("commands: load | knowledge [--json] | audit [s p o] | validate <session.json> | compact <session.json> | studio [port] | why <subject> | query <sparql> | compact-context | extract");
 }

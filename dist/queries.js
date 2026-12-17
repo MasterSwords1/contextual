@@ -103,6 +103,10 @@ function merge(rows) {
     }
     return [...byTriple.values()];
 }
+export async function queryBindings(kb, sparql) {
+    // Streaming form for harness calls: the caller bounds rows and time.
+    return engine.queryBindings(HEAD + "\n" + sparql, { sources: [kb.store] });
+}
 export async function canonical(kb, opts) {
     // MINUS + explicit reifier join: ~50x faster than FILTER NOT EXISTS with
     // star-sugar annotations at S3 scale (see bench, 2026-12-07 probe);

@@ -184,11 +184,30 @@ await commands.get("memory")!.execute({ sessionID: "ses_smoke", prompt: { text: 
 const memoryText = synthetic.at(-1) ?? "";
 check(
   "/memory lists live knowledge with receipts",
-  memoryText.includes("live knowledge") &&
+  memoryText.includes("--- live ---") &&
     memoryText.includes("ex:plugin-smoke") &&
     memoryText.includes("oc:entry:msg_smoke_1"),
   memoryText.split("\n")[0]
 );
+
+// ---- a broken engine must not take the session down ------------------------
+// Reads run in a Node subprocess. When that subprocess fails (bad node binary,
+// broken dependency tree, unreadable KB) the hooks must degrade to "no memory",
+// never abort the session that hosts them.
+const degradedCtx: any = { ...ctx, options: { memoryDir: dir, nodeBinary: "/nonexistent/node" } };
+const degradedCleanup = await (plugin as any).setup(degradedCtx);
+let hookThrew = "";
+const degradedSystem: any[] = [];
+const degradedEvent: any = { sessionID: "ses_degraded", agent: "build", system: degradedSystem, messages: [], tools: {}, options: {} };
+try {
+  await hooks.get("context")!(degradedEvent);
+  await hooks.get("compaction")!({ ...degradedEvent, system: [] });
+} catch (e) {
+  hookThrew = String(e).slice(0, 200);
+}
+await degradedCleanup();
+check("hooks degrade instead of throwing when the engine is broken", hookThrew === "", hookThrew);
+check("degraded context hook injects nothing", degradedSystem.length === 0, `${degradedSystem.length} entries`);
 
 // ---- cleanup persists -----------------------------------------------------
 await cleanup();

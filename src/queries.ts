@@ -129,6 +129,11 @@ function merge(rows: Record<string, string>[]): Provenance[] {
   return [...byTriple.values()];
 }
 
+export async function queryBindings(kb: MemStore, sparql: string) {
+  // Streaming form for harness calls: the caller bounds rows and time.
+  return engine.queryBindings(HEAD + "\n" + sparql, { sources: [kb.store] });
+}
+
 export async function canonical(kb: MemStore, opts?: { asOf?: string }): Promise<Provenance[]> {
   // MINUS + explicit reifier join: ~50x faster than FILTER NOT EXISTS with
   // star-sugar annotations at S3 scale (see bench, 2026-12-07 probe);

@@ -26,6 +26,7 @@ export declare const SESSION_JOIN: string;
  *  payload row without annotations is a validator finding, not something the
  *  query layer should silently tolerate. */
 export declare const ANNO = "\n    ?r <http://www.w3.org/1999/02/22-rdf-syntax-ns#reifies> <<( ?s ?p ?o )>> .\n    ?r <https://contextual.project/ns/mem#extractedFrom> ?e .\n    ?r <https://contextual.project/ns/mem#assertedAt> ?when .\n    ?r <https://contextual.project/ns/mem#confidence> ?c .\n    OPTIONAL { ?r <https://contextual.project/ns/mem#model> ?m }";
+export declare function queryBindings(kb: MemStore, sparql: string): Promise<import("@comunica/types").BindingsStream>;
 export declare function canonical(kb: MemStore, opts?: {
     asOf?: string;
 }): Promise<Provenance[]>;

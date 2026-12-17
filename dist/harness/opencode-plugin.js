@@ -11,15 +11,17 @@
  * Receipts are OpenCode message ids. Load this through the `opencode-plugin/`
  * directory, whose entry selects CONTEXTUAL_HARNESS=opencode before the engine
  * loads.
+ *
+ * Runtime split: OpenCode runs plugins on Bun, where Comunica (the SPARQL
+ * engine) cannot load. Writes use n3 in-process; every read or extraction runs
+ * in a short-lived Node subprocess of the `ctx` CLI. This layer is therefore a
+ * thin client, never an engine host.
  */
+import { execFile, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { Plugin } from "@opencode/plugin";
-import { QueryEngine } from "@comunica/query-sparql";
-import { kbCompaction } from "../compaction.js";
-import { runExtraction, quarantineFor } from "../extract.js";
-import { HEAD, canonical, shrink, stale } from "../queries.js";
-import { Studio, serve } from "../studio.js";
 import { MemStore } from "../store.js";
 import { HARNESS } from "../vocab.js";
 import { sessionFromMessages } from "./opencode.js";
@@ -71,49 +73,6 @@ const asData = (v) => String(v)
     .replace(/>/g, "\\u003e")
     .slice(0, 500);
 const receipts = (ids) => ids.map(asData).join(", ");
-/** Receipts for one subject, as data (the CLI's `why --json` shape). */
-async function whyData(kb, subject) {
-    // canonical()/stale() return prefixed names; accept a full IRI too.
-    const subjectNorm = subject.includes("://") ? shrink(subject) : subject;
-    const live = await canonical(kb);
-    const dead = await stale(kb);
-    const facts = [...live, ...dead].filter((f) => f.s === subjectNorm);
-    const liveSet = new Set(live.map((f) => `${f.s}|${f.p}|${f.o}`));
-    const slug = subjectNorm.replace(/^.*:/, "");
-    const replaces = [];
-    const replacedBy = [];
-    for (const q of kb.store.match(null, null, null, null)) {
-        if (!q.predicate.value.endsWith("#supersedes"))
-            continue;
-        if (shrink(q.subject.value).replace(/^.*:/, "") === slug)
-            replaces.push(shrink(q.object.value));
-        if (shrink(q.object.value).replace(/^.*:/, "") === slug)
-            replacedBy.unshift(shrink(q.subject.value));
-    }
-    // candidates are stored with whatever subject form the extractor wrote
-    const proposals = [...new Map([...quarantineFor(kb, `https://contextual.project/ns/ex#${slug}`), ...quarantineFor(kb, `ex:${slug}`)].map((r) => [r.id, r])).values()];
-    return {
-        subject: subjectNorm,
-        status: live.some((f) => f.s === subjectNorm) ? "canonical" : facts.length ? "stale" : "unknown",
-        replacedBy: [...new Set(replacedBy)],
-        replaces: [...new Set(replaces)],
-        proposals: proposals.map((r) => ({
-            disposition: r.disposition ?? null,
-            reason: r.reason ?? null,
-            confidence: r.confidence ?? null,
-            rationale: r.rationale ?? null,
-        })),
-        statements: facts.map((f) => ({
-            s: f.s, p: f.p, o: f.o,
-            status: liveSet.has(`${f.s}|${f.p}|${f.o}`) ? "live" : "stale",
-            model: f.model ?? null,
-            entryIds: f.entryIds,
-            assertedAt: f.assertedAt ?? null,
-            confidence: f.confidence ?? null,
-            rationale: f.rationale ?? null,
-        })),
-    };
-}
 /** Plain-text narration (synthetic messages are text, not markdown widgets). */
 function renderWhy(d) {
     const lines = [];
@@ -204,10 +163,29 @@ export default Plugin.define({
             }
             return loadKb().save(dir);
         };
-        const engine = new QueryEngine();
+        // The engine is Comunica, which cannot run under Bun (OpenCode's runtime):
+        // every read or extraction shells out to a short-lived Node process.
+        const cliPath = (() => {
+            const candidates = [new URL("../cli.js", import.meta.url), new URL("../../dist/cli.js", import.meta.url)];
+            return candidates.map((u) => fileURLToPath(u)).find((p) => p.endsWith(".js") && existsSync(p)) ?? fileURLToPath(candidates[0]);
+        })();
+        const nodeBin = typeof ctx.options.nodeBinary === "string" && ctx.options.nodeBinary
+            ? ctx.options.nodeBinary
+            : process.versions.bun
+                ? "node"
+                : process.execPath;
+        /** Run the CLI in Node and return stdout; stdin carries structured payloads. */
+        const runCli = (args, stdin = "") => new Promise((resolve, reject) => {
+            const child = execFile(nodeBin, [cliPath, ...args, "--dir", dir], { cwd: ctx.location.directory, maxBuffer: 16 * 1024 * 1024 }, (err, stdout, stderr) => {
+                if (err)
+                    reject(new Error(String(stderr || err).slice(0, 500)));
+                else
+                    resolve(stdout);
+            });
+            child.stdin?.end(stdin);
+        });
         const rehydrated = new Set();
         const watermark = new Map();
-        const studios = new Map();
         const controller = new AbortController();
         // ---- tools: the deliberate write path -----------------------------------
         await ctx.tool.transform((editor) => {
@@ -291,43 +269,11 @@ export default Plugin.define({
                     additionalProperties: false,
                 },
                 execute: async (input) => {
-                    const sparql = String(input.sparql ?? "");
-                    // Comunica would dereference SERVICE/LOAD/FROM targets and evaluate
-                    // unbounded joins: this tool reads the ledger, it is not a network or
-                    // compute surface.
-                    if (/\b(SERVICE|LOAD|FROM|NAMED|WITH|INSERT|DELETE|CLEAR|DROP|CREATE|MOVE|COPY|ADD)\b/i.test(sparql)) {
-                        throw new Error("query rejected: SERVICE, LOAD, FROM and SPARQL-update forms are not allowed");
-                    }
-                    const rows = [];
-                    const bindings = await engine.queryBindings(`${HEAD}\n${sparql}`, { sources: [loadKb().store] });
-                    const timer = setTimeout(() => {
-                        try {
-                            bindings.destroy?.(new Error("query timeout (5s)"));
-                        }
-                        catch {
-                            /* stream already finished */
-                        }
-                    }, 5000);
-                    let n = 0;
-                    let truncated = false;
-                    try {
-                        for await (const row of bindings) {
-                            if (n++ >= 25) {
-                                truncated = true;
-                                break;
-                            }
-                            const r = {};
-                            for (const [k, v] of row)
-                                r[k.value] = v.value;
-                            rows.push(r);
-                        }
-                    }
-                    finally {
-                        clearTimeout(timer);
-                    }
+                    const out = await runCli(["query", String(input.sparql ?? "")]);
+                    const parsed = JSON.parse(out);
                     return {
-                        content: [{ type: "text", text: JSON.stringify({ rows, truncated }, null, 1) }],
-                        metadata: { rows: rows.length },
+                        content: [{ type: "text", text: JSON.stringify(parsed, null, 1) }],
+                        metadata: { rows: parsed.rows.length },
                     };
                 },
             });
@@ -338,7 +284,16 @@ export default Plugin.define({
                 return;
             // Mark only after the query succeeds: a transient failure must not
             // suppress memory for the rest of the session.
-            const live = await canonical(loadKb());
+            let live;
+            try {
+                live = JSON.parse(await runCli(["knowledge", "--json"]));
+            }
+            catch (e) {
+                // Memory is additive: a failed read degrades to "no memory", it never
+                // aborts the session hosting the plugin.
+                console.error(`contextual rehydrate skipped: ${String(e).slice(0, 300)}`);
+                return;
+            }
             rehydrated.add(event.sessionID);
             if (live.length === 0)
                 return;
@@ -362,10 +317,16 @@ export default Plugin.define({
         });
         // ---- KB-grounded compaction --------------------------------------------
         await ctx.session.hook("compaction", async (event) => {
-            const keptText = (event.messages ?? []).map(messageText).join("\n").trim();
-            const result = await kbCompaction(loadKb(), keptText ? { keptText } : {});
-            event.result = { summary: result.summary, metadata: result.details };
-            console.log(`contextual compaction: ${result.facts.length} live facts, kbsha:${result.details.kbSha256}`);
+            try {
+                const keptText = (event.messages ?? []).map(messageText).join("\n").trim();
+                const result = JSON.parse(await runCli(["compact-context"], keptText));
+                event.result = { summary: result.summary, metadata: result.details };
+                console.log(`contextual compaction: ${result.facts.length} live facts, kbsha:${result.details.kbSha256}`);
+            }
+            catch (e) {
+                // Fall back to the harness's own compaction rather than failing it.
+                console.error(`contextual compaction skipped: ${String(e).slice(0, 300)}`);
+            }
         });
         // ---- commands: /why /memory /studio ------------------------------------
         await ctx.command.transform((editor) => {
@@ -374,8 +335,9 @@ export default Plugin.define({
                 description: "Receipts for a memory subject — ctx why, without leaving OpenCode",
                 execute: async ({ sessionID, prompt }) => {
                     const raw = (prompt.text ?? "").trim();
+                    const subject = raw.includes(":") ? raw : `ex:${raw}`;
                     const text = raw
-                        ? renderWhy(await whyData(loadKb(), raw.includes(":") ? raw : `ex:${raw}`))
+                        ? renderWhy(JSON.parse(await runCli(["why", subject, "--json"])))
                         : `usage: /why <subject>`;
                     await ctx.session.synthetic({ sessionID, text, description: "contextual /why" });
                 },
@@ -394,15 +356,7 @@ export default Plugin.define({
                         }
                         asOf = new Date(m[1]).toISOString();
                     }
-                    const live = await canonical(loadKb(), asOf ? { asOf } : undefined);
-                    const dead = await stale(loadKb());
-                    const text = [
-                        `live knowledge (${live.length})${asOf ? ` as of ${asOf}` : ""}:`,
-                        ...live.map((f) => `${asData(f.s)} ${asData(f.p)} ${asData(f.o)}  (${HARNESS.receiptPrefix}${receipts(f.entryIds)})`),
-                        "",
-                        `stale, kept for audit (${dead.length}):`,
-                        ...dead.map((f) => `${asData(f.s)} ${asData(f.p)} ${asData(f.o)}  (${HARNESS.receiptPrefix}${receipts(f.entryIds)})`),
-                    ].join("\n");
+                    const text = (await runCli(asOf ? ["knowledge", "--as-of", asOf] : ["audit"])).trim() || "(memory is empty)";
                     await ctx.session.synthetic({ sessionID, text, description: "contextual /memory" });
                 },
             });
@@ -412,17 +366,30 @@ export default Plugin.define({
                 execute: async ({ sessionID, prompt }) => {
                     const port = /^\s*(\d+)\s*$/.test(prompt.text ?? "") ? Number((prompt.text ?? "").trim()) : 4567;
                     const url = `http://127.0.0.1:${port}`;
-                    let note = `Studio running at ${url}`;
-                    if (!studios.has(port)) {
+                    const up = async () => {
                         try {
-                            const studio = Studio.load(dir);
-                            studios.set(port, await serve(studio, port));
+                            return (await fetch(`${url}/`, { signal: AbortSignal.timeout(800) })).status < 500;
                         }
-                        catch (e) {
-                            note = `Studio failed to start on port ${port}: ${String(e)}`;
+                        catch {
+                            return false;
                         }
+                    };
+                    let running = await up();
+                    if (!running) {
+                        const child = spawn(nodeBin, [cliPath, "studio", String(port), "--dir", dir], {
+                            cwd: ctx.location.directory,
+                            detached: true,
+                            stdio: "ignore",
+                        });
+                        child.unref();
+                        await new Promise((r) => setTimeout(r, 900));
+                        running = await up();
                     }
-                    await ctx.session.synthetic({ sessionID, text: note, description: "contextual /studio" });
+                    await ctx.session.synthetic({
+                        sessionID,
+                        text: running ? `Studio running at ${url}` : `Studio failed to start on port ${port}`,
+                        description: "contextual /studio",
+                    });
                 },
             });
         });
@@ -471,23 +438,19 @@ export default Plugin.define({
                 }
             }
             const session = sessionFromMessages(all, sessionID);
-            try {
-                const report = await runExtraction(loadKb(), {
-                    session: sessionID,
-                    entryIds: session.entryIds,
-                    candidates,
-                    extractorName: `agent:${model.providerID}/${model.id}`,
-                });
-                await persist();
-                // Advance only after the batch is safely on disk: a failed model call,
-                // parse or save must not lose the batch.
-                watermark.set(sessionID, all[all.length - 1]?.id ?? transcript.at(-1).id);
-                console.log(`contextual extraction: ${report.promoted} promoted, ${report.valueUpdated} updated, ${report.duplicate} dup, ${report.rejected} rejected (${transcript.length} entries mined)`);
-            }
-            catch (e) {
-                await persist().catch(() => { });
-                throw e;
-            }
+            const report = JSON.parse(await runCli(["extract"], JSON.stringify({
+                session: sessionID,
+                entryIds: [...session.entryIds],
+                candidates,
+                extractorName: `agent:${model.providerID}/${model.id}`,
+            })));
+            // The subprocess wrote the ledger; drop the in-memory copy so the next
+            // write reloads (and merges) the new state.
+            kb = null;
+            // Advance only after the batch is safely on disk: a failed model call,
+            // parse or save must not lose the batch.
+            watermark.set(sessionID, all[all.length - 1]?.id ?? transcript.at(-1).id);
+            console.log(`contextual extraction: ${report.promoted} promoted, ${report.valueUpdated} updated, ${report.duplicate} dup, ${report.rejected} rejected (${transcript.length} entries mined)`);
         };
         if (extractMode) {
             void (async () => {
@@ -503,8 +466,6 @@ export default Plugin.define({
         }
         return async () => {
             controller.abort();
-            for (const server of studios.values())
-                server.close();
             if (kb)
                 await persist();
         };
