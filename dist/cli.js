@@ -10,7 +10,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { kbCompaction } from "./compaction.js";
-import { canonical, provenanceOf, queryBindings, stale } from "./queries.js";
+import { assertReadOnlySparql, canonical, provenanceOf, queryBindings, stale } from "./queries.js";
 import { keptTail, replay } from "./pi-session.js";
 import { HARNESS } from "./vocab.js";
 import { MemStore } from "./store.js";
@@ -200,8 +200,11 @@ switch (cmd) {
         // Arbitrary SPARQL for the harness. The engine dereferences SERVICE/LOAD
         // and can evaluate unbounded joins, so this is a ledger reader only.
         const sparql = args.filter((a, i) => !a.startsWith("--") && !(i > 0 && args[i - 1] === "--dir")).join(" ");
-        if (/\b(SERVICE|LOAD|FROM|NAMED|WITH|INSERT|DELETE|CLEAR|DROP|CREATE|MOVE|COPY|ADD)\b/i.test(sparql)) {
-            console.error("query rejected: SERVICE, LOAD, FROM and SPARQL-update forms are not allowed");
+        try {
+            assertReadOnlySparql(sparql);
+        }
+        catch (e) {
+            console.error(String(e.message));
             process.exit(1);
         }
         const bindings = await queryBindings(loadKb(), sparql);
@@ -255,6 +258,25 @@ switch (cmd) {
         console.log(JSON.stringify(report));
         break;
     }
+    case "hook": {
+        // The generated plugin's hook entry: harness JSON on stdin, JSON on stdout.
+        const { main } = await import("./hook.js");
+        await main();
+        break;
+    }
+    case "mcp": {
+        // The generated plugin's MCP server: newline-delimited JSON-RPC on stdio.
+        const { main } = await import("./mcp.js");
+        await main();
+        break;
+    }
+    case "plugin": {
+        // Emit an installable bundle (hooks + MCP + skill + manifests) for every
+        // harness that declares a plugin target.
+        const { pluginCommand } = await import("./plugin.js");
+        await pluginCommand(args);
+        break;
+    }
     default:
-        console.log("commands: load | knowledge [--json] | audit [s p o] | validate <session.json> | compact <session.json> | studio [port] | why <subject> | query <sparql> | compact-context | extract");
+        console.log("commands: load | knowledge [--json] | audit [s p o] | validate <session.json> | compact <session.json> | studio [port] | why <subject> | query <sparql> | compact-context | extract | hook | mcp | plugin install");
 }

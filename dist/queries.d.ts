@@ -13,6 +13,14 @@ export interface Provenance extends Fact {
     rationale?: string;
 }
 export declare const shrink: (iri: string) => string;
+/**
+ * The ledger is a reader surface. Reject SERVICE/LOAD/FROM (dereferencing and
+ * unbounded joins), SPARQL-update forms, and non-SELECT query forms, for the
+ * CLI and the MCP server alike. Strings and comments are stripped first so a
+ * quoted "DELETE" or a commented SERVICE is not a false positive, and `?from`
+ * / `ex:delete` are not mistaken for keywords.
+ */
+export declare function assertReadOnlySparql(query: string): void;
 /** Supersession edges live in the changelog graph; paths through them must be scoped. */
 export declare const CHANGELOG_SCOPE: string;
 /** Statement-level retirement (mem:retiredBy): excluded from canonical, surfaced by stale. */

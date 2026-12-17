@@ -1,13 +1,13 @@
 /**
- * The memory store: an n3 quad store with one named graph per pi session,
+ * The memory store: an n3 quad store with one named graph per agent session,
  * RDF-star provenance on every statement, and an append-only changelog
  * (tombstones, never deletes).
  *
- * Graphs:
- *   pi:graph/session/<id>   payload statements the agent asserted
- *   default graph           RDF-star annotations (provenance, confidence, ...)
- *   pi:graph/changelog      mem:supersedes edges + their annotations
- *   pi:graph/meta           entry id -> session graph registry
+ * Graphs (namespace supplied by the active harness adapter):
+ *   <harness>:graph/session/<id>   payload statements the agent asserted
+ *   default graph                  RDF-star annotations (provenance, confidence, ...)
+ *   <harness>:graph/changelog      mem:supersedes edges + their annotations
+ *   <harness>:graph/meta           entry id -> session graph registry
  */
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";

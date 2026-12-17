@@ -192,7 +192,7 @@ export default Plugin.define({
             editor.namespace({ name: "memory", description: "Project memory: typed statements with a receipt back to the conversation that produced them." });
             editor.add({
                 name: "assert",
-                description: "Persist a typed statement to the project's knowledge base. s/p/o accept prefix:name (mem:, oc:, rdf:, rdfs:, ex:, xsd:), full IRIs inside <>, or quoted literals for o. 'a' means rdf:type.",
+                description: `Persist a typed statement to the project's knowledge base. s/p/o accept prefix:name (mem:, ${HARNESS.prefix}:, rdf:, rdfs:, ex:, xsd:), full IRIs inside <>, or quoted literals for o. 'a' means rdf:type.`,
                 options: { namespace: "memory", codemode: true },
                 input: {
                     type: "object",
@@ -260,7 +260,7 @@ export default Plugin.define({
             });
             editor.add({
                 name: "query",
-                description: "Run a SPARQL SELECT over the knowledge base (prefixes mem:, oc:, rdf:, rdfs:, ex:, xsd: declared; graphs: session graphs + oc:graph/changelog + oc:graph/meta; RDF-star << s p o >> matches provenance). Returns up to 25 rows as JSON.",
+                description: `Run a SPARQL SELECT over the knowledge base (prefixes mem:, ${HARNESS.prefix}:, rdf:, rdfs:, ex:, xsd: declared; graphs: session graphs + ${HARNESS.prefix}:graph/changelog + ${HARNESS.prefix}:graph/meta; RDF-star << s p o >> matches provenance). Returns up to 25 rows as JSON.`,
                 options: { namespace: "memory", codemode: true },
                 input: {
                     type: "object",

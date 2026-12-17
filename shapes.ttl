@@ -8,8 +8,6 @@
 @prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
 @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
 @prefix mem: <https://contextual.project/ns/mem#> .
-@prefix pi: <https://contextual.project/ns/pi#> .
-@prefix oc: <https://contextual.project/ns/oc#> .
 
 # 1. annotate-everything: every reifier node (subject of rdf:reifies) carries
 #    complete provenance metadata. This is what canonical() joins require.
@@ -18,9 +16,10 @@ mem:AnnotationShape a sh:NodeShape ;
   sh:property [
     sh:path mem:extractedFrom ;
     sh:datatype xsd:string ;
-    # receipts are harness-prefixed; both prepared harnesses are accepted.
-    # TODO: generate this pattern from the active harness adapter.
-    sh:pattern "^(pi|oc):entry:" ;
+    # Receipts are harness-prefixed. The shape enforces the structural contract
+    # for any harness adapter; the active harness resolves and validates its
+    # own receipts in code.
+    sh:pattern "^[A-Za-z][A-Za-z0-9_-]*:entry:" ;
     sh:minCount 1 ;
     # no maxCount: multi-provenance is intended — a statement re-asserted or
     # retired by a later turn legitimately carries multiple receipts.

@@ -67,6 +67,50 @@ export interface Capabilities {
   idleExtraction: boolean;
 }
 
+/**
+ * How a harness installs a plugin bundle.
+ *
+ * The bundle itself — hook handler, MCP server, commands, skill — is generated
+ * once from the neutral builder in src/plugin.ts. A harness only declares where
+ * its manifest and marketplace live and which of the shared components it
+ * reads. Adding a harness is therefore a small descriptor, not a fork of the
+ * mounting layer.
+ */
+export interface PluginTarget {
+  /** Directory that holds the plugin manifest, e.g. ".claude-plugin". */
+  manifestDir: string;
+  /** Manifest file name inside manifestDir. */
+  manifestFile: string;
+  /** Marketplace manifest path, relative to the marketplace root. */
+  marketplaceFile: string;
+  /** Marketplace-level fields (owner / interface / $schema). */
+  marketplaceTop: Record<string, unknown>;
+  /** Extra plugin-manifest fields this harness reads (e.g. an MCP path). */
+  manifestExtra?: Record<string, unknown>;
+  /** Extra fields for this harness's marketplace entry. */
+  marketplaceEntry?: Record<string, unknown>;
+  /**
+   * Marketplace source shape: a bare relative path (Claude Code) or
+   * `{ source: "local", path }` (Codex).
+   */
+  marketplaceSource: "path" | "local";
+  /** Hooks file this harness loads, relative to the plugin root. */
+  hooksFile: string;
+  /** MCP config file this harness loads, relative to the plugin root. */
+  mcpFile: string;
+  /**
+   * How the MCP server is launched from the installed plugin:
+   * `args` (the engine ships inside the plugin), an optional `cwd`, and
+   * optional extra environment. Codex resolves a relative `cwd` against the
+   * plugin root; Claude Code expands `${CLAUDE_PLUGIN_ROOT}` in args.
+   */
+  mcp: { args: string[]; cwd?: string; env?: Record<string, string> };
+  /** Generate a skill. */
+  skills: boolean;
+  /** Commands the user runs to register the generated marketplace. */
+  install: string[];
+}
+
 export interface HarnessDefinition {
   /** Stable id used by CONTEXTUAL_HARNESS, e.g. "pi". */
   id: string;
@@ -82,4 +126,6 @@ export interface HarnessDefinition {
   memoryDir: string;
   capabilities: Capabilities;
   session: SessionAdapter;
+  /** Present when the harness can install a generated plugin bundle. */
+  plugin?: PluginTarget;
 }

@@ -15,6 +15,29 @@ export const HEAD = Object.entries(NS)
     .join("\n");
 const engine = new QueryEngine();
 export const shrink = (iri) => Object.entries(NS).reduce((acc, [p, ns]) => acc.replaceAll(ns, p + ":"), iri ?? "");
+/**
+ * The ledger is a reader surface. Reject SERVICE/LOAD/FROM (dereferencing and
+ * unbounded joins), SPARQL-update forms, and non-SELECT query forms, for the
+ * CLI and the MCP server alike. Strings and comments are stripped first so a
+ * quoted "DELETE" or a commented SERVICE is not a false positive, and `?from`
+ * / `ex:delete` are not mistaken for keywords.
+ */
+export function assertReadOnlySparql(query) {
+    const code = query
+        .replace(/"""[\s\S]*?"""|'''[\s\S]*?'''/g, '""')
+        .replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/g, '""')
+        .replace(/#[^\n]*/g, "");
+    const keyword = (words) => new RegExp(`(?<![?$:])\\b(${words})\\b`, "i").exec(code);
+    const banned = keyword("SERVICE|LOAD|FROM|INSERT|DELETE|CLEAR|DROP|CREATE|MOVE|COPY|ADD|WITH");
+    if (banned) {
+        throw new Error(`query rejected: ${banned[1].toUpperCase()} is not allowed (read-only SELECT queries only)`);
+    }
+    if (code.includes(";"))
+        throw new Error("query rejected: multiple statements are not allowed");
+    const form = keyword("DESCRIBE|CONSTRUCT|ASK");
+    if (form)
+        throw new Error(`query rejected: only SELECT queries are supported, not ${form[1].toUpperCase()}`);
+}
 /** Supersession edges live in the changelog graph; paths through them must be scoped. */
 export const CHANGELOG_SCOPE = `GRAPH <${HARNESS_NS}graph/changelog> { ?x <${MEM}supersedes>+ ?s }`;
 /** Statement-level retirement (mem:retiredBy): excluded from canonical, surfaced by stale. */
