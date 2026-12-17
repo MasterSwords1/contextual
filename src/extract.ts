@@ -13,7 +13,7 @@ import { createHash } from "node:crypto";
 import { DataFactory } from "n3";
 import type { MemStore } from "./store.js";
 import { canonical, shrink } from "./queries.js";
-import { MEM, PI } from "./vocab.js";
+import { HARNESS, HARNESS_NS, MEM } from "./vocab.js";
 
 const { namedNode, literal, quad } = DataFactory;
 
@@ -68,7 +68,7 @@ const DEFAULT_CONFIDENCE_FLOOR = 0.7;
 const TYPES = new Set(["mem:Decision", "mem:Constraint", "mem:Task"]);
 const RDF_TYPE = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type";
 
-const KNOWN_PREFIXES = ["mem:", "pi:", "rdf:", "rdfs:", "ex:", "xsd:"];
+const KNOWN_PREFIXES = ["mem:", `${HARNESS.prefix}:`, "rdf:", "rdfs:", "ex:", "xsd:"];
 function isTermish(v: unknown): boolean {
   if (typeof v !== "string") return false;
   if (v === "a" || v.startsWith('"') || v.startsWith("<") || v.startsWith("https://")) return true;
@@ -88,7 +88,7 @@ function parseableTerms(c: Candidate): boolean {
 /** Object keys strip literal quoting so "B" and B compare equal. */
 const objKey = (v: string) => shrink(v).replace(/^"/, "").replace(/"$/, "");
 
-const quarantineGraph = (session: string, runId: string) => `${PI}graph/quarantine/${encodeURIComponent(session)}/${runId}`;
+const quarantineGraph = (session: string, runId: string) => `${HARNESS_NS}graph/quarantine/${encodeURIComponent(session)}/${runId}`;
 
 /** Quarantine bookkeeping: one record per candidate, auditable, never rehydrated. */
 function quarantineRecord(kb: MemStore, graph: string, runId: string, c: Candidate, disposition: string, reason?: string) {
@@ -102,7 +102,7 @@ function quarantineRecord(kb: MemStore, graph: string, runId: string, c: Candida
   add(`${MEM}qo`, literal(c.o));
   add(`${MEM}confidence`, literal(String(c.confidence ?? "n/a")));
   add(`${MEM}disposedAs`, namedNode(`${MEM}${disposition}`));
-  add(`${MEM}extractedFrom`, literal(`pi:entry:${c.fromEntryId}`));
+  add(`${MEM}extractedFrom`, literal(`${HARNESS.receiptPrefix}${c.fromEntryId}`));
   add(`${MEM}fromRun`, literal(runId));
   if (c.rationale) add(`${MEM}rationale`, literal(c.rationale));
   if (reason) add(`${MEM}reason`, namedNode(`${MEM}${reason}`));

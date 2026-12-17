@@ -12,7 +12,7 @@ import type { Provenance } from "./queries.js";
 import { canonical, extractedBy, stale } from "./queries.js";
 import type { MemStore } from "./store.js";
 import { DataFactory, Parser, Store } from "n3";
-import { MEM, PI } from "./vocab.js";
+import { HARNESS, MEM } from "./vocab.js";
 
 const { namedNode: asNN } = DataFactory;
 
@@ -25,7 +25,7 @@ export interface Check {
 const allAnnotatedEntryIds = (kb: MemStore): Set<string> => {
   const ids = new Set<string>();
   for (const q of kb.store.match(null, null, null, null)) {
-    if (q.predicate.value === `${MEM}extractedFrom`) ids.add(q.object.value.replace(/^pi:entry:/, ""));
+    if (q.predicate.value === `${MEM}extractedFrom`) ids.add(q.object.value.startsWith(HARNESS.receiptPrefix) ? q.object.value.slice(HARNESS.receiptPrefix.length) : q.object.value);
   }
   return ids;
 };

@@ -13,7 +13,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { DataFactory, Parser, Store, type Quad, type Quad_Subject, type Quad_Predicate, type Quad_Object, type Term } from "n3";
-import { CHANGELOG, MEM, META, PREFIXES, RDF, XSD, sessionGraph } from "./vocab.js";
+import { CHANGELOG, HARNESS, HARNESS_NS, MEM, META, PREFIXES, RDF, XSD, sessionGraph } from "./vocab.js";
 
 const { namedNode, literal, quad, defaultGraph, blankNode } = DataFactory;
 
@@ -128,7 +128,7 @@ export class MemStore {
     const reifier = `<${MEM}ann/${id}>`;
     const lines = [
       `${reifier} rdf:reifies <<( ${t(s)} ${t(p)} ${t(o)} )>> ;`,
-      `mem:extractedFrom "pi:entry:${meta.entryId}"`,
+      `mem:extractedFrom "${HARNESS.receiptPrefix}${meta.entryId}"`,
       `mem:assertedAt "${new Date().toISOString()}"^^xsd:dateTime`,
       `mem:confidence "${meta.confidence}"^^xsd:decimal`,
     ];
@@ -242,7 +242,7 @@ export class MemStore {
     const lines = [
       `<${old}> <${MEM}retiredBy> <${next}>`,
       `<${old}> <${MEM}retiredAt> "${new Date().toISOString()}"^^<${XSD}dateTime>`,
-      `<${old}> <${MEM}extractedFrom> "pi:entry:${input.entryId}"`,
+      `<${old}> <${MEM}extractedFrom> "${HARNESS.receiptPrefix}${input.entryId}"`,
     ];
     if (input.model) lines.push(`<${old}> <${MEM}model> "${input.model.replace(/"/g, '\\"')}"`);
     if (input.rationale) lines.push(`<${old}> <${MEM}rationale> ${JSON.stringify(input.rationale)}`);
@@ -255,8 +255,8 @@ export class MemStore {
     for (const id of entryIds) {
       this.addQuads([
         quad(
-          namedNode(PREFIXES.pi + `entry/${encodeURIComponent(id)}`),
-          namedNode(PREFIXES.pi + "seenIn"),
+          namedNode(`${HARNESS_NS}entry/${encodeURIComponent(id)}`),
+          namedNode(`${HARNESS_NS}seenIn`),
           namedNode(sessionGraph(session)),
           namedNode(META)
         ),
