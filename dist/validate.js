@@ -10,13 +10,13 @@ import path from "node:path";
 import { Validator } from "shacl-engine";
 import { canonical, extractedBy, stale } from "./queries.js";
 import { DataFactory, Parser, Store } from "n3";
-import { MEM } from "./vocab.js";
+import { HARNESS, MEM } from "./vocab.js";
 const { namedNode: asNN } = DataFactory;
 const allAnnotatedEntryIds = (kb) => {
     const ids = new Set();
     for (const q of kb.store.match(null, null, null, null)) {
         if (q.predicate.value === `${MEM}extractedFrom`)
-            ids.add(q.object.value.replace(/^pi:entry:/, ""));
+            ids.add(q.object.value.startsWith(HARNESS.receiptPrefix) ? q.object.value.slice(HARNESS.receiptPrefix.length) : q.object.value);
     }
     return ids;
 };

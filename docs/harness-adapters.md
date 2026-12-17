@@ -6,9 +6,10 @@ edges into a small adapter layer so another harness can be added by writing one
 file under `src/harness/` and registering it in `src/harness/index.ts`.
 
 **Status on this branch:** pi is fully supported (behavior unchanged, original
-acceptance suite green). OpenCode is *prepared only*: its identity, workspace and
-capabilities are declared, its session adapter throws, and no plugin mounting
-layer exists. No OpenCode implementation is included.
+acceptance suite green). OpenCode is implemented: the session adapter, the V2
+plugin mounting layer (`src/harness/opencode-plugin.ts`), the loadable entry
+(`opencode-plugin/`) and its own acceptance/smoke suites. No pi file is touched
+by the OpenCode work.
 
 ## The contract
 
@@ -63,35 +64,44 @@ session file extension and parser).
 | harness | identity | workspace | session adapter | mounting |
 | --- | --- | --- | --- | --- |
 | pi | `pi:` / `.../ns/pi#` | `.pi/memory` | implemented (`pi-session.ts`) | `.pi/extensions/contextual.ts` |
-| OpenCode | `oc:` / `.../ns/oc#` | `.opencode/memory` | **stub (throws)** | **not present** |
+| OpenCode | `oc:` / `.../ns/oc#` | `.opencode/memory` | implemented (`harness/opencode.ts`) | V2 plugin: `harness/opencode-plugin.ts`, entry `opencode-plugin/` |
 
-## OpenCode: what is prepared, what remains
+## OpenCode: how it is mounted
 
-Prepared in `src/harness/opencode.ts`: id, prefix, namespace, receipt prefix,
-workspace, capability flags, session format (`SessionMessageInfo[]` as JSON).
+`opencode-plugin/index.ts` selects `CONTEXTUAL_HARNESS=opencode` before the
+engine loads, then re-exports the V2 plugin from `dist/` (run `npm run build`
+first). Point OpenCode at the directory:
 
-Remaining for the implementation branch:
+```jsonc
+{ "plugins": ["/absolute/path/to/contextual/opencode-plugin"] }
+```
 
-1. **Session adapter** (`session.parse`): read OpenCode's `SessionMessageInfo[]`
-   export; map `user` / `assistant` / `compaction` messages to neutral entries;
-   extract memory tool calls from assistant `tool` parts
-   (`state.input`), using message ids as receipts.
-2. **Plugin mounting layer**: an `@opencode/plugin` V2 package that registers
-   - tools via `ctx.tool.transform` (`memory.assert`, `memory.supersede`, `memory.query`),
-   - commands via `ctx.command.transform` (`/why`, `/memory`, `/studio`),
-   - rehydration via `ctx.session.hook("context")`,
-   - grounded compaction via `ctx.session.hook("compaction")` + `event.result`,
-   - idle extraction via `ctx.event.subscribe({ types: ["session.idle"] })`.
-3. **Model call for extraction**: `ctx.experimental.generate.text` with a
-   configured model (`extractModel`).
-4. **Output surface**: command results delivered with `ctx.session.synthetic`
-   (there is no TUI overlay equivalent in a server plugin).
-5. **Tests**: an OpenCode-shaped session fixture and a plugin smoke test that
-   drives the real plugin through a mocked V2 context.
+Plugin options: `memoryDir`, `extract: "on"` and `extractModel: "provider/model"`.
 
-The earlier standalone port at `../contextual-opencode` contains a working
-prototype of items 1-5 that can inform this branch's implementation; it is not
-part of this repository.
+The plugin registers:
+
+- tools via `ctx.tool.transform` (`memory.assert`, `memory.supersede`, `memory.query`),
+- commands via `ctx.command.transform` (`/why`, `/memory`, `/studio`),
+- rehydration via `ctx.session.hook("context")`,
+- grounded compaction via `ctx.session.hook("compaction")` + `event.result`,
+- idle extraction via `ctx.event.subscribe({ types: ["session.idle"] })`.
+
+Tests: `scripts/acceptance-opencode.ts` and `scripts/plugin-smoke-opencode.ts`,
+both run with `CONTEXTUAL_HARNESS=opencode`.
+
+## OpenCode: known limits
+
+- Concurrency: the ledger is loaded once per plugin instance and saved after
+  each write. Saves merge quads another writer appended since load, but a true
+  concurrent write from another process can still race. One server per project
+  is the supported setup.
+- `/why`, `/memory` and `/studio` output is delivered as synthetic session
+  messages; there is no TUI overlay in a server plugin.
+- Extraction notifications go to the server log.
+- OpenCode compactions are retain-none: `ctx compact` uses the full canonical
+  set rather than a kept-tail subset.
+- Replaying the same session twice is not a no-op: provenance accumulates a new
+  `mem:assertedAt` per replay (append-only by design).
 
 ## Vocabulary note
 

@@ -85,7 +85,7 @@ export const ANNO = `
     ?r <${MEM}extractedFrom> ?e .
     ?r <${MEM}assertedAt> ?when .
     ?r <${MEM}confidence> ?c .
-    ?r <${MEM}model> ?m .`;
+    OPTIONAL { ?r <${MEM}model> ?m }`;
 
 /** The canonical (rehydratable) set: live session facts minus entity-superseded minus statement-retired. */
 const CANONICAL_BODY = `{ ${SESSION_JOIN}
@@ -97,11 +97,17 @@ const CANONICAL_BODY = `{ ${SESSION_JOIN}
 /** Temporal-validity MINUSes, injected when canonical() runs with asOf:
  *  statements not yet valid (validFrom > asOf) or expired (validUntil < asOf)
  *  are excluded — first-class validity windows, not ad-hoc predicates. */
-const WINDOW_MINUS = (asOf: string) => `
+const WINDOW_MINUS = (asOf: string) => {
+  // asOf is spliced into SPARQL: accept only a real timestamp, re-serialized.
+  const time = Date.parse(asOf);
+  if (Number.isNaN(time)) throw new Error(`invalid asOf timestamp: ${JSON.stringify(asOf)}`);
+  const iso = new Date(time).toISOString();
+  return `
     MINUS { ?r <${MEM}validFrom> ?vf .
-            FILTER(?vf > "${asOf}"^^<${XSD}dateTime>) }
+            FILTER(?vf > "${iso}"^^<${XSD}dateTime>) }
     MINUS { ?r <${MEM}validUntil> ?vu .
-            FILTER(?vu < "${asOf}"^^<${XSD}dateTime>) }`;
+            FILTER(?vu < "${iso}"^^<${XSD}dateTime>) }`;
+};
 
 function merge(rows: Record<string, string>[]): Provenance[] {
   const byTriple = new Map<string, Provenance>();

@@ -7,16 +7,16 @@
  *  - contextAbout() : targeted rehydration subgraph for seed entities
  */
 import { QueryEngine } from "@comunica/query-sparql";
-import { MEM, PI, RDF, RDFS, XSD } from "./vocab.js";
+import { HARNESS, HARNESS_NS, MEM, RDF, RDFS, XSD } from "./vocab.js";
 const EX = "https://contextual.project/ns/ex#";
-const NS = { mem: MEM, pi: PI, rdf: RDF, rdfs: RDFS, xsd: XSD, ex: EX };
+const NS = { mem: MEM, [HARNESS.prefix]: HARNESS_NS, rdf: RDF, rdfs: RDFS, xsd: XSD, ex: EX };
 export const HEAD = Object.entries(NS)
     .map(([k, v]) => `PREFIX ${k}: <${v}> `)
     .join("\n");
 const engine = new QueryEngine();
 export const shrink = (iri) => Object.entries(NS).reduce((acc, [p, ns]) => acc.replaceAll(ns, p + ":"), iri ?? "");
 /** Supersession edges live in the changelog graph; paths through them must be scoped. */
-export const CHANGELOG_SCOPE = `GRAPH <${PI}graph/changelog> { ?x <${MEM}supersedes>+ ?s }`;
+export const CHANGELOG_SCOPE = `GRAPH <${HARNESS_NS}graph/changelog> { ?x <${MEM}supersedes>+ ?s }`;
 /** Statement-level retirement (mem:retiredBy): excluded from canonical, surfaced by stale. */
 export const RETIRED_MINUS = `MINUS { ?r <${MEM}retiredBy> ?retiredBy }`;
 const expand = (term) => term === "a"
@@ -38,14 +38,14 @@ async function run(kb, body) {
     for await (const b of bindings) {
         const r = {};
         for (const [k, v] of b)
-            r[k.value] = v.value.replace(/^pi:entry:/, "");
+            r[k.value] = v.value.startsWith(HARNESS.receiptPrefix) ? v.value.slice(HARNESS.receiptPrefix.length) : v.value;
         rows.push(r);
     }
     return rows;
 }
-const PI_IRI = PI;
+const HARNESS_IRI = HARNESS_NS;
 /** Session graphs are joined via the meta registry (full IRIs: traqula rejects '/' in prefixed local names). */
-export const SESSION_JOIN = `GRAPH <${PI_IRI}graph/meta> { ?entry <${PI_IRI}seenIn> ?g }`;
+export const SESSION_JOIN = `GRAPH <${HARNESS_IRI}graph/meta> { ?entry <${HARNESS_IRI}seenIn> ?g }`;
 /** Provenance join through the explicit reifier node. Note: NOT star-sugar —
  *  repeated OPTIONAL star joins cost >100x more in Comunica at scale; REQUIRED
  *  joins are ~50x faster still. Invariant: every writer annotates what it
@@ -57,7 +57,7 @@ export const ANNO = `
     ?r <${MEM}extractedFrom> ?e .
     ?r <${MEM}assertedAt> ?when .
     ?r <${MEM}confidence> ?c .
-    ?r <${MEM}model> ?m .`;
+    OPTIONAL { ?r <${MEM}model> ?m }`;
 /** The canonical (rehydratable) set: live session facts minus entity-superseded minus statement-retired. */
 const CANONICAL_BODY = `{ ${SESSION_JOIN}
       GRAPH ?g { ?s ?p ?o }
@@ -67,11 +67,18 @@ const CANONICAL_BODY = `{ ${SESSION_JOIN}
 /** Temporal-validity MINUSes, injected when canonical() runs with asOf:
  *  statements not yet valid (validFrom > asOf) or expired (validUntil < asOf)
  *  are excluded — first-class validity windows, not ad-hoc predicates. */
-const WINDOW_MINUS = (asOf) => `
+const WINDOW_MINUS = (asOf) => {
+    // asOf is spliced into SPARQL: accept only a real timestamp, re-serialized.
+    const time = Date.parse(asOf);
+    if (Number.isNaN(time))
+        throw new Error(`invalid asOf timestamp: ${JSON.stringify(asOf)}`);
+    const iso = new Date(time).toISOString();
+    return `
     MINUS { ?r <${MEM}validFrom> ?vf .
-            FILTER(?vf > "${asOf}"^^<${XSD}dateTime>) }
+            FILTER(?vf > "${iso}"^^<${XSD}dateTime>) }
     MINUS { ?r <${MEM}validUntil> ?vu .
-            FILTER(?vu < "${asOf}"^^<${XSD}dateTime>) }`;
+            FILTER(?vu < "${iso}"^^<${XSD}dateTime>) }`;
+};
 function merge(rows) {
     const byTriple = new Map();
     for (const r of rows) {
@@ -142,7 +149,7 @@ export async function provenanceOf(kb, fact) {
 }
 export async function extractedBy(kb, entryId) {
     return merge(await run(kb, `SELECT ?s ?p ?o ?e ?when ?c ?m WHERE {
-    { VALUES ?e { "pi:entry:${entryId}" } }
+    { VALUES ?e { "${HARNESS.receiptPrefix}${entryId}" } }
     ${SESSION_JOIN}
     GRAPH ?g { ?s ?p ?o }
     ${ANNO}

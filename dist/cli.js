@@ -11,7 +11,8 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { kbCompaction } from "./compaction.js";
 import { canonical, provenanceOf, stale } from "./queries.js";
-import { keptTail, parseSession, replay } from "./pi-session.js";
+import { keptTail, replay } from "./pi-session.js";
+import { HARNESS } from "./vocab.js";
 import { MemStore } from "./store.js";
 import { Studio, serve } from "./studio.js";
 import { validateAll } from "./validate.js";
@@ -19,9 +20,9 @@ import { quarantineFor } from "./extract.js";
 const [cmd, ...args] = process.argv.slice(2);
 const dir = (() => {
     const i = args.indexOf("--dir");
-    return i >= 0 ? args[i + 1] : path.join(process.cwd(), ".pi", "memory");
+    return i >= 0 ? args[i + 1] : path.join(process.cwd(), HARNESS.memoryDir);
 })();
-const sessionArg = () => args.find((a) => a.endsWith(".jsonl"));
+const sessionArg = () => args.find((a) => a.endsWith(HARNESS.session.extension));
 function loadKb() {
     try {
         return MemStore.load(path.join(dir, "memory.nq"));
@@ -33,17 +34,17 @@ function loadKb() {
 function loadSession() {
     const f = sessionArg();
     if (!f) {
-        console.error("need a fixture session .jsonl");
+        console.error(`need a session export (${HARNESS.session.format})`);
         process.exit(1);
     }
-    return parseSession(readFileSync(f, "utf8"));
+    return HARNESS.session.parse(readFileSync(f, "utf8"));
 }
 /** All sessions named on the command line, merged: the KB carries provenance
  *  across every session it was built from. */
 function allSessionEntryIds() {
     const ids = new Set();
-    for (const f of args.filter((a) => a.endsWith(".jsonl"))) {
-        for (const id of parseSession(readFileSync(f, "utf8")).entryIds)
+    for (const f of args.filter((a) => a.endsWith(HARNESS.session.extension))) {
+        for (const id of HARNESS.session.parse(readFileSync(f, "utf8")).entryIds)
             ids.add(id);
     }
     return ids;
@@ -62,7 +63,7 @@ switch (cmd) {
         const i = args.indexOf("--as-of");
         const facts = await canonical(kb, i >= 0 ? { asOf: args[i + 1] } : undefined);
         for (const f of facts)
-            console.log(`${f.s} ${f.p} ${f.o}  (pi:entry:${f.entryIds.join(", ")})`);
+            console.log(`${f.s} ${f.p} ${f.o}  (${HARNESS.receiptPrefix}${f.entryIds.join(", ")})`);
         break;
     }
     case "audit": {
@@ -74,10 +75,10 @@ switch (cmd) {
         else {
             console.log("--- live ---");
             for (const f of await canonical(kb))
-                console.log(`${f.s} ${f.p} ${f.o}  ← pi:entry:${f.entryIds.join(", ")}`);
+                console.log(`${f.s} ${f.p} ${f.o}  ← ${HARNESS.receiptPrefix}${f.entryIds.join(", ")}`);
             console.log("--- stale (kept for audit) ---");
             for (const f of await stale(kb))
-                console.log(`${f.s} ${f.p} ${f.o}  ← pi:entry:${f.entryIds.join(", ")}`);
+                console.log(`${f.s} ${f.p} ${f.o}  ← ${HARNESS.receiptPrefix}${f.entryIds.join(", ")}`);
         }
         break;
     }
@@ -177,7 +178,7 @@ switch (cmd) {
                     ? `agent-authored (${f.model})`
                     : "agent-authored";
             const stated = liveSet.has(`${f.s}|${f.p}|${f.o}`) ? "live" : "stale";
-            console.log(`  - ${f.p} ${f.o.startsWith('"') ? f.o : f.o} — ${stated} · ${author} · pi:entry:${f.entryIds.join(", ")} · ${f.assertedAt ?? "?"} · conf ${f.confidence ?? "?"}${f.rationale ? ` · ${f.rationale}` : ""}`);
+            console.log(`  - ${f.p} ${f.o.startsWith('"') ? f.o : f.o} — ${stated} · ${author} · ${HARNESS.receiptPrefix}${f.entryIds.join(", ")} · ${f.assertedAt ?? "?"} · conf ${f.confidence ?? "?"}${f.rationale ? ` · ${f.rationale}` : ""}`);
         }
         if (supersedesBy.length)
             console.log(`  replaced: ${[...new Set(supersedesBy)].join(", ")}`);

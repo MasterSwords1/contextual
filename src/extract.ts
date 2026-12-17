@@ -12,6 +12,7 @@
 import { createHash } from "node:crypto";
 import { DataFactory } from "n3";
 import type { MemStore } from "./store.js";
+import { expand, isSafeTerm } from "./store.js";
 import { canonical, shrink } from "./queries.js";
 import { HARNESS, HARNESS_NS, MEM } from "./vocab.js";
 
@@ -78,11 +79,9 @@ function isTermish(v: unknown): boolean {
 
 /** Total: malformed candidates (LLM output shape drift) reject, never throw. */
 function parseableTerms(c: Candidate): boolean {
-  return (
-    isTermish(c.s) && !/\s/.test(c.s) &&
-    isTermish(c.p) && !/\s/.test(c.p) &&
-    isTermish(c.o)
-  );
+  const entity = (v: unknown) => typeof v === "string" && !v.startsWith('"') && isSafeTerm(v);
+  const object = (v: unknown) => typeof v === "string" && isSafeTerm(v);
+  return entity(c.s) && entity(c.p) && object(c.o);
 }
 
 /** Object keys strip literal quoting so "B" and B compare equal. */
@@ -140,6 +139,14 @@ export async function runExtraction(
   }
 
   for (const c of opts.candidates) {
+    if (!c || typeof c !== "object") {
+      outcomes.push({
+        candidate: { s: "?", p: "?", o: "?", fromEntryId: "?" },
+        disposition: "rejected",
+        reason: "unparseable",
+      });
+      continue;
+    }
     const reject = (reason: Reason | "duplicate", disposition: "rejected" | "duplicate" = "rejected"): void => {
       outcomes.push({ candidate: c, disposition, reason: disposition === "duplicate" ? undefined : reason });
       quarantineRecord(kb, graph, runId, c, disposition, disposition === "duplicate" ? "duplicate" : reason);
@@ -155,8 +162,8 @@ export async function runExtraction(
       continue;
     }
 
-    const confidence = c.confidence ?? 0;
-    if (confidence < CONFIDENCE_FLOOR) {
+    const confidence = Number(c.confidence ?? 0);
+    if (!Number.isFinite(confidence) || confidence < CONFIDENCE_FLOOR) {
       reject("low-confidence");
       continue;
     }
@@ -166,13 +173,17 @@ export async function runExtraction(
       continue;
     }
 
-    // type-consistency gates
-    if (pNorm === "rdf:type" && TYPES.has(c.o)) {
-      const existing = typeOf.get(shrink(c.s));
-      const conflict = existing ? [...existing].some((t) => t !== shrink(c.o) && TYPES.has(t)) : false;
-      if (conflict) {
-        reject("type-conflict");
-        continue;
+    // type-consistency gates (compare expanded IRIs, so full-IRI spellings
+    // cannot dodge the disjointness check)
+    if (pNorm === "rdf:type") {
+      const objType = shrink(expand(c.o));
+      if (TYPES.has(objType)) {
+        const existing = typeOf.get(shrink(c.s));
+        const conflict = existing ? [...existing].some((t) => t !== objType && TYPES.has(t)) : false;
+        if (conflict) {
+          reject("type-conflict");
+          continue;
+        }
       }
     }
 
@@ -194,7 +205,7 @@ export async function runExtraction(
         p: c.p,
         o: c.o,
         model: extractor,
-        confidence: c.confidence,
+        confidence,
       });
       // prior values come back from queries shrink'd (literals lose quotes —
       // restore them so the retirement hash matches the original statement)
@@ -228,7 +239,7 @@ export async function runExtraction(
         p: c.p,
         o: c.o,
         model: extractor,
-        confidence: c.confidence,
+        confidence,
       });
     } catch {
       reject("unparseable");
