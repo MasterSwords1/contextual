@@ -9,7 +9,7 @@
  *
  * Best effort: a hook must never fail a turn because this file is unreadable.
  */
-import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import { readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 const FILE = ".contextual-sessions.json";
 const MAX = 64;
@@ -51,11 +51,23 @@ export function recordProject(root, session, project) {
         /* read-only plugin dir or racing writer: the MCP fallback still works */
     }
 }
-/** The project for a session, else the most recently seen project. */
+/**
+ * The project recorded for exactly this session, else undefined. An unknown
+ * session must never inherit another project's directory, and a recorded
+ * directory that no longer exists is not trusted (it would be recreated):
+ * the caller decides how to fail, and never reads or writes a ledger it
+ * cannot attribute.
+ */
 export function projectFor(root, session) {
-    const state = load(root);
-    if (session && state[session])
-        return state[session].project;
-    const latest = Object.values(state).sort((a, b) => b.at.localeCompare(a.at))[0];
-    return latest?.project;
+    if (!session)
+        return undefined;
+    const project = load(root)[session]?.project;
+    if (!project)
+        return undefined;
+    try {
+        return statSync(project).isDirectory() ? project : undefined;
+    }
+    catch {
+        return undefined;
+    }
 }

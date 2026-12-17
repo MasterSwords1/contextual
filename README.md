@@ -10,13 +10,12 @@ Sharing knowledge across agents and projects is the downstream **[contextual-hub
 
 ```bash
 # pi package (extension + tools + compaction + rehydration)
-pi install npm:contextual-memory          # published package
-pi install github:mathematikoi/contextual # or latest source
+pi install git:github.com/mathematikoi/contextual  # from source; npm publish pending
 CONTEXTUAL_EXTRACT=on pi        # background extraction, gated (default off)
 
-# OpenCode plugin (published package)
-opencode plugin add contextual-memory
-# or add "contextual-memory" to the "plugins" array in opencode.json
+# OpenCode plugin (npm publish pending: install the package, then point OpenCode at it)
+npm pack && npm install ./contextual-memory-0.0.1.tgz
+# opencode.json: { "plugins": ["./node_modules/contextual-memory"] }
 
 # Claude Code / Codex plugin bundle (self-contained; from a checkout, after npm install)
 ctx plugin install                # writes ~/.contextual/plugin and prints the commands
@@ -36,26 +35,36 @@ ctx studio                      # visual graph editor
 ```
 
 Requires a configured model provider (extraction uses the session model).
-Memory lives in `.pi/memory/` per project — line-oriented N-Quads, git-diffable.
+Memory lives in the harness workspace per project (`.pi/memory/` on pi) — line-oriented N-Quads, git-diffable.
 
 ## OpenCode plugin
 
 The same memory layer mounts in [OpenCode](https://opencode.ai) as a V2 plugin.
-On a published package, `opencode plugin add contextual-memory` writes it to
-the global config; you can also declare it directly:
+`contextual-memory` is not on npm yet, so `opencode plugin add contextual-memory`
+cannot resolve; install the package into the project and point OpenCode at the
+installed directory:
+
+```bash
+npm pack && npm install ./contextual-memory-0.0.1.tgz   # or npm install /path/to/contextual
+```
 
 ```jsonc
-// opencode.json — published package (OpenCode installs it)
-{ "plugins": ["contextual-memory"] }
-// local checkout, after `npm install && npm run build`
-{ "plugins": ["/absolute/path/to/contextual"] }
+// opencode.json
+{ "plugins": ["./node_modules/contextual-memory"] }
+// a checkout directory also works while developing
+{ "plugins": ["/path/to/contextual"] }
+// or place the package under .opencode/plugins/ and omit the config entry
 ```
+
+Once published, `opencode plugin add contextual-memory` writes the global
+config for you and `{ "plugins": ["contextual-memory"] }` is the normal entry.
 
 Requires Node >= 22 on `PATH`: the plugin runs in OpenCode's Bun server but
 shells out to a Node process for SPARQL reads and extraction (Comunica cannot
 run under Bun). If that process fails, the session continues without memory.
 The package's root export is the TypeScript OpenCode entry for Bun; Node
-consumers should use the CLI (`dist/cli.js`) or the `mcp` / `hook` entries.
+consumers should use the CLI (`dist/cli.js`) or the `contextual-memory/mcp` /
+`contextual-memory/hook` entries.
 
 Registers `memory.assert` / `memory.supersede` / `memory.query` tools, `/why`
 `/memory` `/studio` commands, session rehydration, KB-grounded compaction and

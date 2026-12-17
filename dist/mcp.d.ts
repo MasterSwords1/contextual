@@ -22,6 +22,6 @@ export declare function receiptFor(dir: string, tool: string, meta: Record<strin
     receipt: string;
     session: string;
 };
-export declare function handleRequest(req: RpcRequest, ctx: McpContext): Promise<object | null>;
+export declare function handleRequest(req: RpcRequest, ctx?: McpContext): Promise<object | null>;
 export declare function main(): Promise<void>;
 export {};

@@ -10,7 +10,7 @@
  * Run: npm run verify:pack  (needs npm, bun and node on PATH)
  */
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
@@ -67,6 +67,43 @@ try {
     consumer
   );
   check("spawned Node CLI runs from the installed package", cliOut === "[]", cliOut);
+
+  // The package's subpath exports: Node consumers (MCP clients, hook wiring)
+  // import these directly.
+  const subpaths = run(
+    "node",
+    [
+      "-e",
+      `const want = (m, names) => names.filter((n) => !(n in m));
+Promise.all([import("contextual-memory/mcp"), import("contextual-memory/hook")]).then(([m, h]) => {
+  const missing = [...want(m, ["defaultContext", "handleRequest", "main", "receiptFor"]), ...want(h, ["main", "memoryDirFor", "projectDirFor", "runHook"])];
+  if (missing.length) { console.error(missing.join(",")); process.exit(1); }
+  console.log("ok");
+}, (e) => { console.error(e); process.exit(1); });`,
+    ],
+    consumer
+  );
+  check("mcp/hook subpath exports resolve", subpaths === "ok", subpaths);
+
+  // `ctx plugin install` from the installed package: the tarball ships no
+  // package-lock.json, so the bundle must derive its dependency closure from
+  // the tree npm actually installed.
+  const bundle = path.join(tmp, "plugin");
+  const installOut = run("node", [path.join(installed, "dist", "cli.js"), "plugin", "install", "--root", bundle], consumer);
+  const bundleMcp = path.join(bundle, "plugins", "contextual", "dist", "mcp.js");
+  check(
+    "ctx plugin install works from the installed package",
+    existsSync(bundleMcp) && existsSync(path.join(bundle, "plugins", "contextual", "node_modules", "@comunica", "query-sparql")),
+    installOut.split("\n")[0]
+  );
+  // The copied closure must actually resolve at runtime, not just exist.
+  const initOut = execFileSync(process.execPath, [bundleMcp], {
+    cwd: consumer,
+    env: { ...env, CONTEXTUAL_HARNESS: "codex" },
+    input: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18" } }) + "\n",
+    encoding: "utf8",
+  });
+  check("bundled MCP server starts from the installed bundle", initOut.includes('"serverInfo"'), initOut.slice(0, 120));
 } catch (e: any) {
   console.error(`${e.message ?? e}\n${String(e.stderr ?? "").slice(0, 600)}`);
   failed = true;

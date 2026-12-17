@@ -101,29 +101,44 @@ function metaSession(meta: Record<string, unknown>): string | undefined {
   return typeof id === "string" && id ? id : undefined;
 }
 
-function projectDir(meta: Record<string, unknown> = {}): string {
+/**
+ * The project directory for this call, or undefined when it cannot be known.
+ * An explicit override always wins. Under Codex the server starts in the
+ * plugin dir, so the project is only what the hook recorded for this exact
+ * session; no record means the caller must fail closed rather than write into
+ * another project or the plugin cache.
+ */
+function projectDir(meta: Record<string, unknown> = {}): string | undefined {
   const explicit = process.env.CONTEXTUAL_PROJECT_DIR ?? process.env.CLAUDE_PROJECT_DIR;
   if (explicit) return explicit;
-  // Codex launches a plugin's MCP server with cwd = the plugin root, so the
-  // project is whatever the hook recorded for this session. Move into it so
-  // project-relative behavior matches every other harness.
   if (process.env.CONTEXTUAL_PLUGIN_CWD === "1") {
     const project = projectFor(LAUNCH_DIR, metaSession(meta));
-    if (project) {
-      try {
-        if (process.cwd() !== project) process.chdir(project);
-      } catch {
-        /* keep the launch dir */
-      }
-      return project;
+    if (!project) return undefined;
+    try {
+      if (process.cwd() !== project) process.chdir(project);
+    } catch {
+      /* the recorded project is still the answer */
     }
+    return project;
   }
   return process.cwd();
 }
 
-export function defaultContext(meta: Record<string, unknown> = {}): McpContext {
-  const dir = path.join(projectDir(meta), HARNESS.memoryDir);
+function contextFor(project: string): McpContext {
+  const dir = path.join(project, HARNESS.memoryDir);
   return { dir, receipt: (tool, m) => receiptFor(dir, tool, m) };
+}
+
+const UNRESOLVED =
+  "contextual: cannot resolve this session's project. " +
+  "Enable or trust the contextual hook for this project (it records the session), " +
+  "or set CONTEXTUAL_PROJECT_DIR.";
+
+export function defaultContext(meta: Record<string, unknown> = {}): McpContext {
+  const project = projectDir(meta);
+  // Fail closed: no exported path may silently write into the plugin cache.
+  if (!project) throw new Error(UNRESOLVED);
+  return contextFor(project);
 }
 
 let fallback = 0;
@@ -137,7 +152,9 @@ export function receiptFor(dir: string, tool: string, meta: Record<string, unkno
   const toolUseId = meta["claudecode/toolUseId"];
   const session = metaSession(meta) ?? "unknown-session";
   if (typeof toolUseId === "string" && toolUseId) return { receipt: toolUseId, session };
-  const pending = takeReceipt(dir, tool, session === "unknown-session" ? undefined : session);
+  // Exact session only: a spooled receipt from another (or an unknown)
+  // session would attribute this write to a different tool call.
+  const pending = takeReceipt(dir, tool, metaSession(meta));
   if (pending) return { receipt: pending.receipt, session: pending.session };
   // Unique per process and call: two concurrent servers must not mint the
   // same fallback receipt for different writes.
@@ -271,7 +288,7 @@ async function callTool(name: string, args: Record<string, any>, ctx: McpContext
   return textResult(`unknown tool: ${name}`, true);
 }
 
-export async function handleRequest(req: RpcRequest, ctx: McpContext): Promise<object | null> {
+export async function handleRequest(req: RpcRequest, ctx?: McpContext): Promise<object | null> {
   const id = req.id ?? null;
   const method = req.method ?? "";
 
@@ -302,8 +319,18 @@ export async function handleRequest(req: RpcRequest, ctx: McpContext): Promise<o
     const args = (req.params?.arguments ?? {}) as Record<string, any>;
     const meta = (req.params?._meta ?? {}) as Record<string, unknown>;
     // Under Codex the server starts in the plugin dir; the project is only
-    // known per call, from the session in `_meta`.
-    const callCtx = process.env.CONTEXTUAL_PLUGIN_CWD === "1" ? defaultContext(meta) : ctx;
+    // known per call, from the session in `_meta`. An unknown session fails
+    // closed: writing into another project or the plugin cache is worse than
+    // a clear error.
+    let callCtx = ctx;
+    if (process.env.CONTEXTUAL_PLUGIN_CWD === "1") {
+      const project = projectDir(meta);
+      if (!project) {
+        return { jsonrpc: "2.0", id, result: textResult(`${UNRESOLVED} Nothing was written.`, true) };
+      }
+      callCtx = contextFor(project);
+    }
+    if (!callCtx) return { jsonrpc: "2.0", id, result: textResult(UNRESOLVED, true) };
     try {
       return { jsonrpc: "2.0", id, result: await callTool(name, args, callCtx, meta) };
     } catch (e) {
@@ -315,7 +342,9 @@ export async function handleRequest(req: RpcRequest, ctx: McpContext): Promise<o
 }
 
 export async function main(): Promise<void> {
-  const ctx = defaultContext();
+  // Under Codex the project is resolved per call from `_meta`; building a
+  // server-wide context at startup could only fall back to the plugin dir.
+  const ctx = process.env.CONTEXTUAL_PLUGIN_CWD === "1" ? undefined : defaultContext();
   let buf = "";
   let chain: Promise<void> = Promise.resolve();
 

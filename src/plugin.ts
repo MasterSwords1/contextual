@@ -7,7 +7,7 @@
  * fields); the hooks, MCP config, skill and entry script are generated once.
  * Adding a harness is therefore a descriptor, not a new mounting layer.
  */
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -170,22 +170,97 @@ that made it.
 }
 
 /**
- * Installed production packages, from the lockfile. Copying the closure into
- * the plugin is what makes it independent of this checkout: the engine's bare
- * imports resolve from the plugin's own node_modules.
+ * One installed package: its path inside the plugin, and where it lives now.
  */
-function productionPackages(contextualRoot: string): string[] {
-  const lock = JSON.parse(readFileSync(path.join(contextualRoot, "package-lock.json"), "utf8")) as {
-    packages?: Record<string, { dev?: boolean; link?: boolean }>;
-  };
-  const keys = Object.entries(lock.packages ?? {})
-    .filter(([key, meta]) => key.startsWith("node_modules/") && !meta.dev && !meta.link)
-    .map(([key]) => key)
-    .filter((key) => existsSync(path.join(contextualRoot, key)))
-    .sort((a, b) => a.split("node_modules/").length - b.split("node_modules/").length || a.length - b.length);
+interface PackageSource {
+  /** Install path relative to the plugin root, e.g. node_modules/@comunica/query-sparql. */
+  key: string;
+  /** The resolved package directory on disk. */
+  from: string;
+}
+
+/** Node's node_modules lookup: the nearest installation wins, hoisted or nested. */
+function findInstalled(from: string, name: string): string | undefined {
+  for (let dir = from; ; dir = path.dirname(dir)) {
+    const candidate = path.join(dir, "node_modules", name);
+    if (existsSync(path.join(candidate, "package.json"))) {
+      // Real paths make the walk cycle- and symlink-safe (pnpm-style links).
+      try {
+        return realpathSync(candidate);
+      } catch {
+        return candidate;
+      }
+    }
+    if (path.dirname(dir) === dir) return undefined;
+  }
+}
+
+/**
+ * Installed production packages. Copying the closure into the plugin is what
+ * makes it independent of this checkout: the engine's bare imports resolve
+ * from the plugin's own node_modules.
+ *
+ * In a checkout the lockfile is authoritative. An installed package ships no
+ * lockfile (it is not in `files`), so walk the tree that is actually installed
+ * with Node's own resolution: dependencies, optional dependencies and peers
+ * are what npm installs, and anything not on disk is skipped, never invented.
+ */
+function productionPackages(contextualRoot: string): PackageSource[] {
+  const lockFile = path.join(contextualRoot, "package-lock.json");
+  const found: PackageSource[] = [];
+  if (existsSync(lockFile)) {
+    const lock = JSON.parse(readFileSync(lockFile, "utf8")) as {
+      packages?: Record<string, { dev?: boolean; link?: boolean }>;
+    };
+    for (const [key, meta] of Object.entries(lock.packages ?? {})) {
+      if (!key.startsWith("node_modules/") || meta.dev || meta.link) continue;
+      const from = path.join(contextualRoot, key);
+      if (existsSync(from)) found.push({ key, from });
+    }
+  } else {
+    // Package dir → its path inside the plugin. A dependency is keyed under the
+    // package that resolved it, so nested copies keep their own node_modules.
+    const keys = new Map<string, string>([[contextualRoot, ""]]);
+    const queue = [{ dir: contextualRoot, key: "" }];
+    while (queue.length) {
+      const parent = queue.shift()!;
+      let pkg: {
+        dependencies?: Record<string, string>;
+        optionalDependencies?: Record<string, string>;
+        peerDependencies?: Record<string, string>;
+      };
+      try {
+        pkg = JSON.parse(readFileSync(path.join(parent.dir, "package.json"), "utf8"));
+      } catch {
+        continue;
+      }
+      const names = new Set([
+        ...Object.keys(pkg.dependencies ?? {}),
+        ...Object.keys(pkg.optionalDependencies ?? {}),
+        ...Object.keys(pkg.peerDependencies ?? {}),
+      ]);
+      for (const name of names) {
+        const from = findInstalled(parent.dir, name);
+        if (!from || keys.has(from)) continue;
+        const at = from.lastIndexOf(`${path.sep}node_modules${path.sep}`);
+        if (at < 0) continue;
+        const rel = from
+          .slice(at + 1)
+          .split(path.sep)
+          .join("/");
+        const parentKey = keys.get(from.slice(0, at));
+        const key = parentKey ? `${parentKey}/${rel}` : rel;
+        keys.set(from, key);
+        found.push({ key, from });
+        queue.push({ dir: from, key });
+      }
+    }
+  }
+  const unique = [...new Map(found.map((pkg) => [pkg.key, pkg])).values()];
+  unique.sort((a, b) => a.key.split("node_modules/").length - b.key.split("node_modules/").length || a.key.length - b.key.length);
   // A copied package already carries its nested dependencies.
-  const roots: string[] = [];
-  for (const key of keys) if (!roots.some((r) => key.startsWith(r + "/"))) roots.push(key);
+  const roots: PackageSource[] = [];
+  for (const pkg of unique) if (!roots.some((r) => pkg.key.startsWith(r.key + "/"))) roots.push(pkg);
   return roots;
 }
 
@@ -195,10 +270,10 @@ function copyEngine(contextualRoot: string, pluginDir: string, version: string):
   if (!existsSync(src)) throw new Error(`contextual: ${src} is missing; run \`npm run build\` first`);
   cpSync(src, path.join(pluginDir, "dist"), { recursive: true, dereference: true });
   const packages = productionPackages(contextualRoot);
-  for (const key of packages) {
-    const to = path.join(pluginDir, key);
+  for (const pkg of packages) {
+    const to = path.join(pluginDir, pkg.key);
     mkdirSync(path.dirname(to), { recursive: true });
-    cpSync(path.join(contextualRoot, key), to, { recursive: true, dereference: true });
+    cpSync(pkg.from, to, { recursive: true, dereference: true });
   }
   // The plugin root has no package.json of its own; without one Node would
   // treat dist/*.js as CommonJS.

@@ -5,8 +5,8 @@ contextual runs inside (pi, OpenCode, ...). This branch turns the pi-specific
 edges into a small adapter layer so another harness can be added by writing one
 file under `src/harness/` and registering it in `src/harness/index.ts`.
 
-**Status on this branch:** pi is fully supported (behavior unchanged, original
-acceptance suite green). OpenCode is implemented: the session adapter, the V2
+**Status on this branch:** pi is fully supported (behavior unchanged, `npm test`
+green). OpenCode is implemented: the session adapter, the V2
 plugin mounting layer (`src/harness/opencode-plugin.ts`), the loadable entry
 (`opencode-plugin/`) and its own acceptance/smoke suites. Claude Code and Codex
 CLI are implemented as one generated plugin bundle: a shared hook handler
@@ -92,16 +92,31 @@ session file extension and parser).
 ## OpenCode: how it is mounted
 
 `opencode-plugin/index.ts` selects `CONTEXTUAL_HARNESS=opencode` before the
-engine loads, then re-exports the V2 plugin from `dist/` (run `npm run build`
-first). The package's `"."` export points at that entry, so OpenCode loads it
-by package name (after `npm publish`) or by directory:
+engine loads, then re-exports the V2 plugin from `dist/` (the built engine is
+committed, so an installed package needs no build step). The package's `"."`
+export points at that entry.
+
+`contextual-memory` is not published on npm yet, so name-based installs do not
+resolve. Install the package into the project and point `plugins` at the
+installed directory:
+
+```bash
+npm pack && npm install ./contextual-memory-0.0.1.tgz   # or npm install /path/to/contextual
+```
 
 ```jsonc
-// published package (OpenCode installs it)
-{ "plugins": ["contextual-memory"] }
-// local checkout, after npm install && npm run build
-{ "plugins": ["/absolute/path/to/contextual"] }
+// opencode.json
+{ "plugins": ["./node_modules/contextual-memory"] }
+// a checkout directory also works while developing
+{ "plugins": ["/path/to/contextual"] }
+// or place the package under .opencode/plugins/ and omit the config entry
 ```
+
+After `npm publish`, `opencode plugin add contextual-memory` (or
+`{ "plugins": ["contextual-memory"] }`) is the normal install. OpenCode's docs
+also accept npm-compatible Git specs (https://opencode.ai/docs/plugins); on
+OpenCode 2.5.1 a Git spec failed during git dependency preparation, so use a
+directory install until that is fixed.
 
 Requires **Node >= 22** on `PATH` in addition to OpenCode: reads and extraction
 run in a short-lived Node process because Comunica cannot execute under the
@@ -124,8 +139,8 @@ The plugin registers:
 - grounded compaction via `ctx.session.hook("compaction")` + `event.result`,
 - idle extraction via `ctx.event.subscribe({ types: ["session.idle"] })`.
 
-Tests: `scripts/acceptance-opencode.ts` and `scripts/plugin-smoke-opencode.ts`,
-both run with `CONTEXTUAL_HARNESS=opencode`.
+Tests: `npm run test:opencode` runs `scripts/acceptance-opencode.ts` and
+`scripts/plugin-smoke-opencode.ts`, both with `CONTEXTUAL_HARNESS=opencode`.
 
 ## OpenCode: known limits
 
@@ -185,7 +200,10 @@ it. The two harnesses launch its MCP server differently:
   directory the server's working directory, so the hook (which Codex runs in
   the project) records `session → project` in `.contextual-sessions.json` under
   the plugin root, and the MCP server looks it up by the `sessionId` Codex sends
-  in `_meta`, moving into the project before touching memory.
+  in `_meta`, moving into the project before touching memory. If the hook has
+  not recorded the session (for example it is not enabled or trusted yet), the
+  MCP call fails with an explicit error instead of writing into another
+  project or into the plugin directory.
 
 `CONTEXTUAL_PROJECT_DIR`, then `CLAUDE_PROJECT_DIR`, still override project
 resolution when set.
@@ -204,8 +222,9 @@ on `PreToolUse` so an MCP write can carry a receipt: Claude Code passes
 records `tool_use_id` in `.receipts.jsonl` and the MCP server consumes it. A
 miss falls back to a session-scoped id rather than claiming a turn receipt.
 
-`scripts/acceptance-harness.ts` checks the two session adapters, both hooks,
-the MCP request handling, the receipt spool and the generated bundle.
+`npm test` runs `scripts/acceptance-harness.ts`, which checks the two session
+adapters, both hooks, the MCP request handling, the receipt spool and the
+generated bundle.
 
 ## Feature parity across harnesses
 

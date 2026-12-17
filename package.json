@@ -84,6 +84,8 @@
   "exports": {
     ".": "./opencode-plugin/index.ts",
     "./opencode-plugin": "./opencode-plugin/index.ts",
+    "./mcp": "./dist/mcp.js",
+    "./hook": "./dist/hook.js",
     "./package.json": "./package.json"
   },
   "engines": {
