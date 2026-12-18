@@ -209,6 +209,52 @@ await degradedCleanup();
 check("hooks degrade instead of throwing when the engine is broken", hookThrew === "", hookThrew);
 check("degraded context hook injects nothing", degradedSystem.length === 0, `${degradedSystem.length} entries`);
 
+// ---- regression: memory follows the session's project, not the server cwd --
+// A shared OpenCode server runs with the directory it was launched from (often
+// the home dir), while each session belongs to a project. The ledger must land
+// in the session's project.
+const serverDir = mkdtempSync(path.join(os.tmpdir(), "contextual-server-"));
+const projectDir = mkdtempSync(path.join(os.tmpdir(), "contextual-project-"));
+const sessionTools: any[] = [];
+const sessionCtx: any = {
+  options: { memoryDir: ".opencode/memory" },
+  location: { directory: serverDir },
+  tool: {
+    transform: async (cb: (editor: any) => void) => {
+      cb({
+        list: () => sessionTools,
+        get: (id: string) => sessionTools.find((t) => t.name === id),
+        namespace: () => {},
+        add: (tool: any) => sessionTools.push(tool),
+        update: () => {},
+        remove: () => {},
+      });
+      return registration;
+    },
+  },
+  command: { transform: async () => registration },
+  session: {
+    hook: async () => registration,
+    get: async () => ({ location: { directory: projectDir } }),
+  },
+  event: { subscribe: async function* () {} },
+};
+const sessionCleanup = await (plugin as any).setup(sessionCtx);
+await sessionTools
+  .find((t) => t.name === "assert")
+  .execute(
+    { s: "ex:session-scoped", p: "a", o: "mem:Decision" },
+    { messageID: "msg_smoke_3", sessionID: "ses_smoke_3", agent: "build", id: "call_3" }
+  );
+await sessionCleanup();
+const inProject = existsSync(path.join(projectDir, ".opencode", "memory", "memory.nq"));
+const inServer = existsSync(path.join(serverDir, ".opencode", "memory", "memory.nq"));
+check(
+  "memory lands in the session's project, not the server directory",
+  inProject && !inServer,
+  `project:${inProject} server:${inServer}`
+);
+
 // ---- cleanup persists -----------------------------------------------------
 await cleanup();
 let loadedQuads = 0;

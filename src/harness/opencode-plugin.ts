@@ -139,37 +139,66 @@ function renderWhy(d: WhyData): string {
 export default Plugin.define({
   id: "contextual",
   async setup(ctx) {
-    const dir =
+    const memoryDirOption =
       typeof ctx.options.memoryDir === "string" && ctx.options.memoryDir
         ? ctx.options.memoryDir
         : HARNESS.memoryDir;
-    // A project's config can set memoryDir: keep it inside the project unless
-    // the user explicitly opts out.
-    const projectDir = path.resolve(ctx.location.directory);
-    const resolvedDir = path.resolve(projectDir, dir);
-    if (
-      ctx.options.allowOutsideMemoryDir !== true &&
-      resolvedDir !== projectDir &&
-      !resolvedDir.startsWith(projectDir + path.sep)
-    ) {
-      throw new Error(
-        `contextual: memoryDir must stay inside the project directory (${projectDir}); set allowOutsideMemoryDir: true to opt out`
-      );
-    }
 
-    let kb: MemStore | null = null;
-    const memoryFile = path.join(resolvedDir, "memory.nq");
-    const loadKb = (): MemStore => {
-      if (kb) return kb;
+    interface ProjectMemory {
+      projectDir: string;
+      memoryDir: string;
+      memoryFile: string;
+      kb: MemStore | null;
+    }
+    const memories = new Map<string, ProjectMemory>();
+
+    /**
+     * The memory of the project a session belongs to. A shared OpenCode server
+     * runs with the directory it was launched from - not the session's project -
+     * so the project is read from the session itself, and the server location
+     * is only the fallback when the session cannot be read.
+     */
+    const memoryFor = async (sessionID?: string): Promise<ProjectMemory> => {
+      let projectDir = path.resolve(ctx.location.directory);
+      if (sessionID) {
+        try {
+          const info = await ctx.session.get({ sessionID: sessionID as never });
+          if (info?.location?.directory) projectDir = path.resolve(info.location.directory);
+        } catch {
+          /* keep the server location */
+        }
+      }
+      // A project's config can set memoryDir: keep it inside the project unless
+      // the user explicitly opts out.
+      const memoryDir = path.resolve(projectDir, memoryDirOption);
+      if (
+        ctx.options.allowOutsideMemoryDir !== true &&
+        memoryDir !== projectDir &&
+        !memoryDir.startsWith(projectDir + path.sep)
+      ) {
+        throw new Error(
+          `contextual: memoryDir must stay inside the project directory (${projectDir}); set allowOutsideMemoryDir: true to opt out`
+        );
+      }
+      let memory = memories.get(memoryDir);
+      if (!memory) {
+        memory = { projectDir, memoryDir, memoryFile: path.join(memoryDir, "memory.nq"), kb: null };
+        memories.set(memoryDir, memory);
+      }
+      return memory;
+    };
+
+    const loadKb = (memory: ProjectMemory): MemStore => {
+      if (memory.kb) return memory.kb;
       try {
-        kb = MemStore.load(memoryFile);
+        memory.kb = MemStore.load(memory.memoryFile);
       } catch (e) {
         const code = (e as NodeJS.ErrnoException)?.code;
-        if (code === "ENOENT") kb = new MemStore();
+        if (code === "ENOENT") memory.kb = new MemStore();
         // Never silently discard a corrupted ledger and overwrite it later.
-        else throw new Error(`contextual: refusing to start on unreadable memory at ${memoryFile}: ${String((e as Error)?.message ?? e)}`);
+        else throw new Error(`contextual: refusing to start on unreadable memory at ${memory.memoryFile}: ${String((e as Error)?.message ?? e)}`);
       }
-      const foreign = [...kb.store].find(
+      const foreign = [...memory.kb.store].find(
         (q) => q.graph.value.startsWith("https://contextual.project/ns/") && !q.graph.value.startsWith(HARNESS.namespace)
       );
       if (foreign) {
@@ -177,7 +206,7 @@ export default Plugin.define({
           `contextual: memory contains data from another harness (${foreign.graph.value}); receipts may not resolve under "${HARNESS.id}"`
         );
       }
-      return kb;
+      return memory.kb;
     };
 
     /**
@@ -187,12 +216,12 @@ export default Plugin.define({
      * per project is the supported setup). A corrupted external file is an
      * error, never something we overwrite.
      */
-    const persist = async () => {
-      if (existsSync(memoryFile)) {
-        const external = MemStore.load(memoryFile);
-        for (const q of external.store) loadKb().store.addQuad(q);
+    const persist = async (memory: ProjectMemory) => {
+      if (existsSync(memory.memoryFile)) {
+        const external = MemStore.load(memory.memoryFile);
+        for (const q of external.store) loadKb(memory).store.addQuad(q);
       }
-      return loadKb().save(dir);
+      return loadKb(memory).save(memory.memoryDir);
     };
 
     // The engine is Comunica, which cannot run under Bun (OpenCode's runtime):
@@ -209,12 +238,12 @@ export default Plugin.define({
           : process.execPath;
 
     /** Run the CLI in Node and return stdout; stdin carries structured payloads. */
-    const runCli = (args: string[], stdin = ""): Promise<string> =>
+    const runCli = (memory: ProjectMemory, args: string[], stdin = ""): Promise<string> =>
       new Promise((resolve, reject) => {
         const child = execFile(
           nodeBin,
-          [cliPath, ...args, "--dir", dir],
-          { cwd: ctx.location.directory, maxBuffer: 16 * 1024 * 1024 },
+          [cliPath, ...args, "--dir", memory.memoryDir],
+          { cwd: memory.projectDir, maxBuffer: 16 * 1024 * 1024 },
           (err, stdout, stderr) => {
             if (err) reject(new Error(String(stderr || err).slice(0, 500)));
             else resolve(stdout);
@@ -248,12 +277,13 @@ export default Plugin.define({
           additionalProperties: false,
         },
         execute: async (input: any, context) => {
+          const memory = await memoryFor(String(context.sessionID));
           const entryId = String(context.messageID);
           const confidence =
             typeof input.confidence === "number" && Number.isFinite(input.confidence)
               ? Math.min(1, Math.max(0, input.confidence))
               : undefined;
-          loadKb().assert({
+          loadKb(memory).assert({
             session: String(context.sessionID),
             entryId,
             s: input.s,
@@ -262,7 +292,7 @@ export default Plugin.define({
             model: String(context.agent),
             confidence,
           });
-          await persist();
+          await persist(memory);
           return {
             content: [{ type: "text", text: `asserted ${input.s} ${input.p} ${input.o} (from ${HARNESS.receiptPrefix}${entryId})` }],
             metadata: { s: input.s, p: input.p, o: input.o, entryId },
@@ -286,8 +316,9 @@ export default Plugin.define({
           additionalProperties: false,
         },
         execute: async (input: any, context) => {
+          const memory = await memoryFor(String(context.sessionID));
           const entryId = String(context.messageID);
-          loadKb().supersede({
+          loadKb(memory).supersede({
             session: String(context.sessionID),
             entryId,
             by: input.by,
@@ -295,7 +326,7 @@ export default Plugin.define({
             rationale: input.rationale,
             model: String(context.agent),
           });
-          await persist();
+          await persist(memory);
           const dead = Array.isArray(input.dead) ? input.dead.join(", ") : input.dead;
           return {
             content: [{ type: "text", text: `${dead} superseded by ${input.by} (from ${HARNESS.receiptPrefix}${entryId})` }],
@@ -315,8 +346,9 @@ export default Plugin.define({
           required: ["sparql"],
           additionalProperties: false,
         },
-        execute: async (input: any) => {
-          const out = await runCli(["query", String(input.sparql ?? "")]);
+        execute: async (input: any, context) => {
+          const memory = await memoryFor(context?.sessionID ? String(context.sessionID) : undefined);
+          const out = await runCli(memory, ["query", String(input.sparql ?? "")]);
           const parsed = JSON.parse(out) as { rows: Record<string, string>[]; truncated: boolean };
           return {
             content: [{ type: "text", text: JSON.stringify(parsed, null, 1) }],
@@ -329,11 +361,12 @@ export default Plugin.define({
     // ---- rehydrate what earlier sessions recorded ---------------------------
     await ctx.session.hook("context", async (event) => {
       if (rehydrated.has(event.sessionID)) return;
+      const memory = await memoryFor(String(event.sessionID));
       // Mark only after the query succeeds: a transient failure must not
       // suppress memory for the rest of the session.
       let live: { s: string; p: string; o: string; entryIds: string[] }[];
       try {
-        live = JSON.parse(await runCli(["knowledge", "--json"]));
+        live = JSON.parse(await runCli(memory, ["knowledge", "--json"]));
       } catch (e) {
         // Memory is additive: a failed read degrades to "no memory", it never
         // aborts the session hosting the plugin.
@@ -364,8 +397,9 @@ export default Plugin.define({
     // ---- KB-grounded compaction --------------------------------------------
     await ctx.session.hook("compaction", async (event) => {
       try {
+        const memory = await memoryFor(String(event.sessionID));
         const keptText = (event.messages ?? []).map(messageText).join("\n").trim();
-        const result = JSON.parse(await runCli(["compact-context"], keptText)) as {
+        const result = JSON.parse(await runCli(memory, ["compact-context"], keptText)) as {
           summary: string;
           facts: unknown[];
           details: { kbSha256: string };
@@ -384,10 +418,11 @@ export default Plugin.define({
         name: "why",
         description: "Receipts for a memory subject — ctx why, without leaving OpenCode",
         execute: async ({ sessionID, prompt }) => {
+          const memory = await memoryFor(String(sessionID));
           const raw = (prompt.text ?? "").trim();
           const subject = raw.includes(":") ? raw : `ex:${raw}`;
           const text = raw
-            ? renderWhy(JSON.parse(await runCli(["why", subject, "--json"])) as WhyData)
+            ? renderWhy(JSON.parse(await runCli(memory, ["why", subject, "--json"])) as WhyData)
             : `usage: /why <subject>`;
           await ctx.session.synthetic({ sessionID, text, description: "contextual /why" });
         },
@@ -397,6 +432,7 @@ export default Plugin.define({
         name: "memory",
         description: "What the memory holds (--as-of <iso> time-travels)",
         execute: async ({ sessionID, prompt }) => {
+          const memory = await memoryFor(String(sessionID));
           const raw = (prompt.text ?? "").trim();
           let asOf: string | undefined;
           if (raw) {
@@ -408,7 +444,7 @@ export default Plugin.define({
             asOf = new Date(m[1]).toISOString();
           }
           const text =
-            (await runCli(asOf ? ["knowledge", "--as-of", asOf] : ["audit"])).trim() || "(memory is empty)";
+            (await runCli(memory, asOf ? ["knowledge", "--as-of", asOf] : ["audit"])).trim() || "(memory is empty)";
           await ctx.session.synthetic({ sessionID, text, description: "contextual /memory" });
         },
       });
@@ -417,6 +453,7 @@ export default Plugin.define({
         name: "studio",
         description: "Open the contextual graph editor (spawns ctx studio; optional port)",
         execute: async ({ sessionID, prompt }) => {
+          const memory = await memoryFor(String(sessionID));
           const port = /^\s*(\d+)\s*$/.test(prompt.text ?? "") ? Number((prompt.text ?? "").trim()) : 4567;
           const url = `http://127.0.0.1:${port}`;
           const up = async () => {
@@ -428,8 +465,8 @@ export default Plugin.define({
           };
           let running = await up();
           if (!running) {
-            const child = spawn(nodeBin, [cliPath, "studio", String(port), "--dir", dir], {
-              cwd: ctx.location.directory,
+            const child = spawn(nodeBin, [cliPath, "studio", String(port), "--dir", memory.memoryDir], {
+              cwd: memory.projectDir,
               detached: true,
               stdio: "ignore",
             });
@@ -451,6 +488,7 @@ export default Plugin.define({
     const extractModelOpt = typeof ctx.options.extractModel === "string" ? ctx.options.extractModel : undefined;
 
     const extractAtIdle = async (sessionID: string) => {
+      const memory = await memoryFor(sessionID);
       const all = await ctx.session.context({ sessionID });
       const last = watermark.get(sessionID);
       const lastIndex = last ? all.findIndex((m) => m.id === last) : -1;
@@ -495,6 +533,7 @@ export default Plugin.define({
       const session = sessionFromMessages(all as unknown as OcMessage[], sessionID);
       const report = JSON.parse(
         await runCli(
+          memory,
           ["extract"],
           JSON.stringify({
             session: sessionID,
@@ -506,7 +545,7 @@ export default Plugin.define({
       ) as { promoted: number; valueUpdated: number; duplicate: number; rejected: number };
       // The subprocess wrote the ledger; drop the in-memory copy so the next
       // write reloads (and merges) the new state.
-      kb = null;
+      memory.kb = null;
       // Advance only after the batch is safely on disk: a failed model call,
       // parse or save must not lose the batch.
       watermark.set(sessionID, all[all.length - 1]?.id ?? transcript.at(-1)!.id);
@@ -529,7 +568,7 @@ export default Plugin.define({
 
     return async () => {
       controller.abort();
-      if (kb) await persist();
+      for (const memory of memories.values()) if (memory.kb) await persist(memory);
     };
   },
 });
