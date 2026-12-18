@@ -158,7 +158,7 @@ export default Plugin.define({
     }
 
     let kb: MemStore | null = null;
-    const memoryFile = path.join(dir, "memory.nq");
+    const memoryFile = path.join(resolvedDir, "memory.nq");
     const loadKb = (): MemStore => {
       if (kb) return kb;
       try {

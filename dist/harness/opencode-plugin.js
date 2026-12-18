@@ -127,7 +127,7 @@ export default Plugin.define({
             throw new Error(`contextual: memoryDir must stay inside the project directory (${projectDir}); set allowOutsideMemoryDir: true to opt out`);
         }
         let kb = null;
-        const memoryFile = path.join(dir, "memory.nq");
+        const memoryFile = path.join(resolvedDir, "memory.nq");
         const loadKb = () => {
             if (kb)
                 return kb;
