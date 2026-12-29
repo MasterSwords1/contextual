@@ -15,7 +15,7 @@
 import { readFileSync } from "node:fs";
 import { kbCompaction } from "../src/compaction.js";
 import { runExtraction, type Candidate } from "../src/extract.js";
-import { canonical, stale } from "../src/queries.js";
+import { canonical, contextAbout, stale } from "../src/queries.js";
 import { parseSession, replay } from "../src/pi-session.js";
 import { MemStore } from "../src/store.js";
 
@@ -119,6 +119,38 @@ check(
     laterFacts.some((f) => f.s === "ex:upcoming-feature") &&
     !laterFacts.some((f) => f.s === "ex:expired-feature"),
   "future hidden now, visible after validFrom; expired gone at any asOf"
+);
+
+// Default reads (knowledge / hooks / MCP) do not pass --as-of: they must still
+// respect validity windows at the current instant.
+const defaultFacts = await canonical(kb);
+check(
+  "V2-9b default canonical filters validity windows",
+  !defaultFacts.some((f) => f.s === "ex:upcoming-feature") &&
+    !defaultFacts.some((f) => f.s === "ex:expired-feature"),
+  "future and expired hidden without an explicit asOf"
+);
+
+// Targeted compaction context: only the seed subjects, live at now, never
+// retired statements or expired windows.
+const aboutKimi = await contextAbout(kb, ["ex:kimi-provider"]);
+check(
+  "V2-9c contextAbout returns only seeded subjects",
+  aboutKimi.length > 0 && aboutKimi.every((f) => f.s === "ex:kimi-provider"),
+  aboutKimi.map((f) => `${f.s} ${f.p} ${f.o}`).join("; ")
+);
+const aboutWindows = await contextAbout(kb, ["ex:upcoming-feature", "ex:expired-feature"]);
+check(
+  "V2-9d contextAbout filters validity windows",
+  aboutWindows.length === 0,
+  aboutWindows.map((f) => f.s).join(", ")
+);
+const aboutUpdated = await contextAbout(kb, ["ex:rdf-star-verified"]);
+check(
+  "V2-9e contextAbout excludes retired statements",
+  aboutUpdated.some((f) => f.o.includes("Node 24")) &&
+    !aboutUpdated.some((f) => f.o.includes("2.13.12") && !f.o.includes("Node")),
+  aboutUpdated.map((f) => f.o).join(" | ")
 );
 
 // V2-10: the SHACL contract fires on violation like the TS arm does

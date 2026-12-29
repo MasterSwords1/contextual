@@ -178,9 +178,10 @@ const CANONICAL_BODY = `{ ${SESSION_JOIN}
     MINUS { ${CHANGELOG_SCOPE} }
     ${RETIRED_MINUS}`;
 
-/** Temporal-validity MINUSes, injected when canonical() runs with asOf:
- *  statements not yet valid (validFrom > asOf) or expired (validUntil < asOf)
- *  are excluded — first-class validity windows, not ad-hoc predicates. */
+/** Temporal-validity MINUSes: statements not yet valid (validFrom > asOf) or
+ *  expired (validUntil < asOf) are excluded — first-class validity windows,
+ *  not ad-hoc predicates. Callers default asOf to the current time, so
+ *  normal reads and rehydration never surface a statement outside its window. */
 const WINDOW_MINUS = (asOf: string) => {
   // asOf is spliced into SPARQL: accept only a real timestamp, re-serialized.
   const time = Date.parse(asOf);
@@ -221,14 +222,15 @@ export async function queryBindings(kb: MemStore, sparql: string) {
 export async function canonical(kb: MemStore, opts?: { asOf?: string }): Promise<Provenance[]> {
   // MINUS + explicit reifier join: ~50x faster than FILTER NOT EXISTS with
   // star-sugar annotations at S3 scale (see bench, 2026-12-07 probe);
-  // statement-retired excluded; an asOf adds the temporal-validity MINUSes
-  // (first-class windows: validFrom/validUntil).
-  const windows = opts?.asOf ? WINDOW_MINUS(opts.asOf) : "";
+  // statement-retired excluded; the temporal-validity MINUSes always apply
+  // at the requested instant (default: now), so `knowledge`/hooks/MCP reads
+  // agree with time-travel queries.
+  const asOf = opts?.asOf ?? new Date().toISOString();
   return merge(
     await run(
       kb,
       `SELECT ?s ?p ?o ?e ?when ?c ?m WHERE {
-    ${CANONICAL_BODY}${windows}
+    ${CANONICAL_BODY}${WINDOW_MINUS(asOf)}
   }`
     )
   );
@@ -292,9 +294,14 @@ export async function extractedBy(kb: MemStore, entryId: string): Promise<Proven
   );
 }
 
-export async function contextAbout(kb: MemStore, seeds: string[]): Promise<Provenance[]> {
+export async function contextAbout(
+  kb: MemStore,
+  seeds: string[],
+  opts?: { asOf?: string }
+): Promise<Provenance[]> {
   if (seeds.length === 0) return [];
   const values = seeds.map((s) => `${sparqlName(s)}`).join(" ");
+  const asOf = opts?.asOf ?? new Date().toISOString();
   return merge(
     await run(
       kb,
@@ -302,8 +309,11 @@ export async function contextAbout(kb: MemStore, seeds: string[]): Promise<Prove
     { VALUES ?seed { ${values} }
       ${SESSION_JOIN}
       GRAPH ?g { ?s ?p ?o }
+      FILTER(?s = ?seed)
       ${ANNO} }
     MINUS { ${CHANGELOG_SCOPE} }
+    ${RETIRED_MINUS}
+    ${WINDOW_MINUS(asOf)}
   }`
     )
   );

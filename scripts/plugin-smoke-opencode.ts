@@ -155,9 +155,30 @@ check(
   contextText.split("\n")[1]
 );
 
+// OpenCode's context hook changes only the outgoing request, so every model
+// call (tool continuations and later turns) needs the memory block again.
 const systemAgain: any[] = [];
 await hooks.get("context")!({ sessionID: "ses_smoke", agent: "build", system: systemAgain, messages: [], tools: {}, options: {} });
-check("context hook rehydrates once per session", systemAgain.length === 0);
+check(
+  "context hook rehydrates on later model calls",
+  systemAgain.length === 1 && String(systemAgain[0]?.text ?? "").includes("ex:plugin-smoke"),
+  `${systemAgain.length} entries`
+);
+
+// A new write invalidates the cached rehydration block on the next model call.
+await assertTool.execute(
+  { s: "ex:plugin-smoke-late", p: "a", o: "mem:Task" },
+  { messageID: "msg_smoke_late", sessionID: "ses_smoke", agent: "build", id: "call_3" }
+);
+const systemAfterWrite: any[] = [];
+await hooks.get("context")!({ sessionID: "ses_smoke", agent: "build", system: systemAfterWrite, messages: [], tools: {}, options: {} });
+check(
+  "context hook refreshes after a new write",
+  systemAfterWrite.length === 1 &&
+    String(systemAfterWrite[0]?.text ?? "").includes("ex:plugin-smoke-late") &&
+    String(systemAfterWrite[0]?.text ?? "").includes("ex:plugin-smoke"),
+  String(systemAfterWrite[0]?.text ?? "").split("\n")[2]
+);
 
 // ---- compaction hook: KB-grounded summary ----------------------------------
 const compactionEvent: any = { sessionID: "ses_smoke", agent: "build", system: [], messages: [], tools: {}, options: {} };

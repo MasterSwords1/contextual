@@ -41,4 +41,6 @@ export declare function canonical(kb: MemStore, opts?: {
 export declare function stale(kb: MemStore): Promise<Provenance[]>;
 export declare function provenanceOf(kb: MemStore, fact: Fact): Promise<Provenance>;
 export declare function extractedBy(kb: MemStore, entryId: string): Promise<Provenance[]>;
-export declare function contextAbout(kb: MemStore, seeds: string[]): Promise<Provenance[]>;
+export declare function contextAbout(kb: MemStore, seeds: string[], opts?: {
+    asOf?: string;
+}): Promise<Provenance[]>;
