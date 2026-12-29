@@ -215,7 +215,7 @@ check(
 // An external ledger write (not through persist()) changes the fingerprint,
 // and a validity-window boundary must invalidate the cached block even when
 // the ledger itself is unchanged.
-const boundaryMs = Date.now() + 2000;
+const boundaryMs = Date.now() + 5000;
 const boundaryIso = new Date(boundaryMs).toISOString();
 const windowKb = MemStore.load(path.join(dir, "memory.nq"));
 windowKb.assert({
@@ -246,7 +246,7 @@ check(
   windowText1.includes("ex:plugin-expiring") && !windowText1.includes("ex:plugin-upcoming"),
   windowText1.split("\n").slice(1, 3).join(" | ")
 );
-await new Promise((resolve) => setTimeout(resolve, 2200));
+await new Promise((resolve) => setTimeout(resolve, 5200));
 const windowSystem2: any[] = [];
 await hooks.get("context")!({ sessionID: "ses_smoke", agent: "build", system: windowSystem2, messages: [], tools: {}, options: {} });
 const windowText2 = String(windowSystem2[0]?.text ?? "");
