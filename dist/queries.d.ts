@@ -39,6 +39,15 @@ export declare function canonical(kb: MemStore, opts?: {
     asOf?: string;
 }): Promise<Provenance[]>;
 export declare function stale(kb: MemStore): Promise<Provenance[]>;
+/**
+ * Earliest instant after `asOf` when the canonical set can change because a
+ * validity window starts or ends (null when no window boundary remains).
+ * The rehydration cache uses this to expire independently of ledger writes.
+ * Canonical WINDOW_MINUS excludes validFrom > asOf and validUntil < asOf, so
+ * an appearance happens at validFrom and an expiry one millisecond after
+ * validUntil.
+ */
+export declare function nextValidityChange(kb: MemStore, asOf?: string): Promise<string | null>;
 export declare function provenanceOf(kb: MemStore, fact: Fact): Promise<Provenance>;
 export declare function extractedBy(kb: MemStore, entryId: string): Promise<Provenance[]>;
 export declare function contextAbout(kb: MemStore, seeds: string[], opts?: {

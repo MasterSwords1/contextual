@@ -15,7 +15,7 @@
 import { readFileSync } from "node:fs";
 import { kbCompaction } from "../src/compaction.js";
 import { runExtraction, type Candidate } from "../src/extract.js";
-import { canonical, contextAbout, stale } from "../src/queries.js";
+import { canonical, contextAbout, nextValidityChange, stale } from "../src/queries.js";
 import { parseSession, replay } from "../src/pi-session.js";
 import { MemStore } from "../src/store.js";
 
@@ -151,6 +151,63 @@ check(
   aboutUpdated.some((f) => f.o.includes("Node 24")) &&
     !aboutUpdated.some((f) => f.o.includes("2.13.12") && !f.o.includes("Node")),
   aboutUpdated.map((f) => f.o).join(" | ")
+);
+
+// contextAbout honours asOf the same way canonical does, and returns nothing
+// for empty seeds.
+const aboutLater = await contextAbout(kb, ["ex:upcoming-feature"], { asOf: later });
+check(
+  "V2-9f contextAbout asOf time-travels to a future fact",
+  aboutLater.length > 0 && aboutLater.every((f) => f.s === "ex:upcoming-feature"),
+  aboutLater.map((f) => f.s).join(", ")
+);
+const aboutPast = await contextAbout(kb, ["ex:expired-feature"], {
+  asOf: "2019-12-31T23:59:59.000Z",
+});
+check(
+  "V2-9g contextAbout asOf sees a fact before it expired",
+  aboutPast.length > 0 && aboutPast.every((f) => f.s === "ex:expired-feature"),
+  aboutPast.map((f) => f.s).join(", ")
+);
+check("V2-9h contextAbout empty seeds returns []", (await contextAbout(kb, [])).length === 0);
+const aboutBadAsOf = await contextAbout(kb, ["ex:kimi-provider"], { asOf: "not-a-date" }).then(
+  () => "no error",
+  (e) => String(e?.message ?? e)
+);
+check("V2-9i contextAbout rejects invalid asOf", aboutBadAsOf.includes("invalid asOf"), aboutBadAsOf);
+
+// Validity-window boundaries are inclusive for validFrom (visible at asOf ==
+// validFrom) and validUntil (still visible at asOf == validUntil).
+const atFrom = await canonical(kb, { asOf: future });
+const atUntil = await canonical(kb, { asOf: "2020-01-01T00:00:00.000Z" });
+check(
+  "V2-9j validity boundaries",
+  atFrom.some((f) => f.s === "ex:upcoming-feature") &&
+    atUntil.some((f) => f.s === "ex:expired-feature"),
+  `from:${atFrom.some((f) => f.s === "ex:upcoming-feature")} until:${atUntil.some((f) => f.s === "ex:expired-feature")}`
+);
+
+// Next validity change drives rehydration-cache expiry without ledger writes.
+const winKb = new MemStore();
+winKb.assert({
+  session: "window-test",
+  entryId: "w1",
+  s: "ex:windowed",
+  p: "a",
+  o: "mem:Task",
+  model: "window-test",
+  validFrom: "2030-01-01T00:00:01.000Z",
+  validUntil: "2030-01-01T00:00:05.000Z",
+});
+const changeBefore = await nextValidityChange(winKb, "2030-01-01T00:00:00.000Z");
+const changeDuring = await nextValidityChange(winKb, "2030-01-01T00:00:02.000Z");
+const changeAfter = await nextValidityChange(winKb, "2030-01-01T00:00:06.000Z");
+check(
+  "V2-9k nextValidityChange reports window start, expiry and none",
+  changeBefore === "2030-01-01T00:00:01.000Z" &&
+    changeDuring === "2030-01-01T00:00:05.001Z" &&
+    changeAfter === null,
+  `${changeBefore} / ${changeDuring} / ${changeAfter}`
 );
 
 // V2-10: the SHACL contract fires on violation like the TS arm does

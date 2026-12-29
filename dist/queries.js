@@ -7,6 +7,7 @@
  *  - contextAbout() : targeted rehydration subgraph for seed entities
  */
 import { QueryEngine } from "@comunica/query-sparql";
+import { DataFactory } from "n3";
 import { HARNESS, HARNESS_NS, MEM, RDF, RDFS, XSD } from "./vocab.js";
 const EX = "https://contextual.project/ns/ex#";
 const NS = { mem: MEM, [HARNESS.prefix]: HARNESS_NS, rdf: RDF, rdfs: RDFS, xsd: XSD, ex: EX };
@@ -217,6 +218,33 @@ export async function stale(kb) {
         ${ANNO} }
       ${CHANGELOG_SCOPE} }
   }`));
+}
+/**
+ * Earliest instant after `asOf` when the canonical set can change because a
+ * validity window starts or ends (null when no window boundary remains).
+ * The rehydration cache uses this to expire independently of ledger writes.
+ * Canonical WINDOW_MINUS excludes validFrom > asOf and validUntil < asOf, so
+ * an appearance happens at validFrom and an expiry one millisecond after
+ * validUntil.
+ */
+export async function nextValidityChange(kb, asOf) {
+    const now = Date.parse(asOf ?? new Date().toISOString());
+    if (Number.isNaN(now))
+        throw new Error(`invalid asOf timestamp: ${JSON.stringify(asOf)}`);
+    const validFrom = DataFactory.namedNode(`${MEM}validFrom`);
+    const validUntil = DataFactory.namedNode(`${MEM}validUntil`);
+    let next = Infinity;
+    for (const q of kb.store.match(null, validFrom, null, null)) {
+        const t = Date.parse(String(q.object.value ?? ""));
+        if (Number.isFinite(t) && t > now && t < next)
+            next = t;
+    }
+    for (const q of kb.store.match(null, validUntil, null, null)) {
+        const t = Date.parse(String(q.object.value ?? ""));
+        if (Number.isFinite(t) && t >= now && t + 1 < next)
+            next = t + 1;
+    }
+    return next === Infinity ? null : new Date(next).toISOString();
 }
 export async function provenanceOf(kb, fact) {
     const rows = await run(kb, `SELECT ?e ?when ?c ?m ?rat ?r WHERE {

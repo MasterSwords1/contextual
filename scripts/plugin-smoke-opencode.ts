@@ -211,6 +211,92 @@ check(
   memoryText.split("\n")[0]
 );
 
+// ---- validity windows: external writes and time transitions refresh cache --
+// An external ledger write (not through persist()) changes the fingerprint,
+// and a validity-window boundary must invalidate the cached block even when
+// the ledger itself is unchanged.
+const boundaryMs = Date.now() + 2000;
+const boundaryIso = new Date(boundaryMs).toISOString();
+const windowKb = MemStore.load(path.join(dir, "memory.nq"));
+windowKb.assert({
+  session: "ses_smoke",
+  entryId: "msg_window_1",
+  s: "ex:plugin-expiring",
+  p: "a",
+  o: "mem:Task",
+  model: "smoke",
+  validUntil: boundaryIso,
+});
+windowKb.assert({
+  session: "ses_smoke",
+  entryId: "msg_window_2",
+  s: "ex:plugin-upcoming",
+  p: "a",
+  o: "mem:Task",
+  model: "smoke",
+  validFrom: boundaryIso,
+  validUntil: new Date(boundaryMs + 60_000).toISOString(),
+});
+await windowKb.save(dir);
+const windowSystem1: any[] = [];
+await hooks.get("context")!({ sessionID: "ses_smoke", agent: "build", system: windowSystem1, messages: [], tools: {}, options: {} });
+const windowText1 = String(windowSystem1[0]?.text ?? "");
+check(
+  "external ledger write refreshes the rehydration cache",
+  windowText1.includes("ex:plugin-expiring") && !windowText1.includes("ex:plugin-upcoming"),
+  windowText1.split("\n").slice(1, 3).join(" | ")
+);
+await new Promise((resolve) => setTimeout(resolve, 2200));
+const windowSystem2: any[] = [];
+await hooks.get("context")!({ sessionID: "ses_smoke", agent: "build", system: windowSystem2, messages: [], tools: {}, options: {} });
+const windowText2 = String(windowSystem2[0]?.text ?? "");
+check(
+  "validity-window transition expires the cache without a ledger write",
+  !windowText2.includes("ex:plugin-expiring") && windowText2.includes("ex:plugin-upcoming"),
+  windowText2.split("\n").slice(1, 4).join(" | ")
+);
+
+// ---- missing ledger: inject nothing, never throw, recover when created -----
+const emptyDir = mkdtempSync(path.join(os.tmpdir(), "contextual-empty-"));
+let emptyHook: ((event: any) => Promise<void> | void) | undefined;
+const emptyCtx: any = {
+  ...ctx,
+  options: { memoryDir: emptyDir },
+  location: { directory: emptyDir },
+  session: {
+    ...ctx.session,
+    hook: async (name: string, callback: (event: any) => Promise<void> | void) => {
+      if (name === "context") emptyHook = callback;
+      return registration;
+    },
+  },
+};
+const emptyCleanup = await (plugin as any).setup(emptyCtx);
+let emptyThrew = "";
+const emptySystem1: any[] = [];
+try {
+  await emptyHook!({ sessionID: "ses_empty", agent: "build", system: emptySystem1, messages: [], tools: {}, options: {} });
+} catch (e) {
+  emptyThrew = String(e).slice(0, 200);
+}
+check(
+  "missing ledger injects nothing and does not throw",
+  emptyThrew === "" && emptySystem1.length === 0,
+  `${emptyThrew} / ${emptySystem1.length} entries`
+);
+const lateDirKb = new MemStore();
+lateDirKb.assert({ session: "ses_empty", entryId: "msg_empty_1", s: "ex:appears-later", p: "a", o: "mem:Task", model: "smoke" });
+await lateDirKb.save(emptyDir);
+const emptySystem2: any[] = [];
+await emptyHook!({ sessionID: "ses_empty", agent: "build", system: emptySystem2, messages: [], tools: {}, options: {} });
+check(
+  "context recovers when the ledger appears later",
+  emptySystem2.length === 1 && String(emptySystem2[0]?.text ?? "").includes("ex:appears-later"),
+  String(emptySystem2[0]?.text ?? "").split("\n")[1]
+);
+void 0;
+await emptyCleanup();
+
 // ---- a broken engine must not take the session down ------------------------
 // Reads run in a Node subprocess. When that subprocess fails (bad node binary,
 // broken dependency tree, unreadable KB) the hooks must degrade to "no memory",

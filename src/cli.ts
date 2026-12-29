@@ -10,7 +10,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { kbCompaction } from "./compaction.js";
-import { assertReadOnlySparql, canonical, provenanceOf, queryBindings, shrink, stale } from "./queries.js";
+import { assertReadOnlySparql, canonical, nextValidityChange, provenanceOf, queryBindings, shrink, stale } from "./queries.js";
 import { keptTail, replay, type Session } from "./pi-session.js";
 import { HARNESS } from "./vocab.js";
 import { MemStore } from "./store.js";
@@ -70,6 +70,17 @@ switch (cmd) {
       break;
     }
     for (const f of facts) console.log(`${f.s} ${f.p} ${f.o}  (${HARNESS.receiptPrefix}${f.entryIds.join(", ")})`);
+    break;
+  }
+  case "rehydrate": {
+    // JSON snapshot for harness caches: canonical facts at one instant plus
+    // the next validity-window boundary when the set may change without a
+    // ledger write (null if no window remains).
+    const kb = loadKb();
+    const asOf = new Date().toISOString();
+    const facts = await canonical(kb, { asOf });
+    const nextChangeAt = await nextValidityChange(kb, asOf);
+    console.log(JSON.stringify({ asOf, nextChangeAt, facts }));
     break;
   }
   case "audit": {
@@ -272,5 +283,5 @@ switch (cmd) {
     break;
   }
   default:
-    console.log("commands: load | knowledge [--json] | audit [s p o] | validate <session.json> | compact <session.json> | studio [port] | why <subject> | query <sparql> | compact-context | extract | hook | mcp | plugin install");
+    console.log("commands: load | knowledge [--json] | rehydrate | audit [s p o] | validate <session.json> | compact <session.json> | studio [port] | why <subject> | query <sparql> | compact-context | extract | hook | mcp | plugin install");
 }
