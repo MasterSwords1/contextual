@@ -33,7 +33,7 @@ interface ClaudeLine {
 }
 
 /** Memory writes are MCP tools, optionally plugin-scoped (`mcp__plugin_x_y__...`). */
-const MEMORY_TOOL = /(?:^|__)memory_(assert|supersede)$/;
+import { MEMORY_TOOL } from "./memory-tool.js";
 
 export function claudeMemoryTool(name: string): ToolCall["tool"] | null {
   const m = MEMORY_TOOL.exec(name);

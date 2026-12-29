@@ -170,6 +170,9 @@ codex plugin marketplace add ~/.contextual/plugin
 codex plugin add contextual@contextual
 ```
 
+In Codex, review the three plugin commands in `/hooks` and trust them before
+starting a new session. Project trust alone leaves the plugin hooks untrusted.
+
 `src/plugin.ts` writes a single marketplace root containing each harness's
 marketplace manifest, and one self-contained plugin directory with:
 
@@ -178,17 +181,18 @@ marketplace manifest, and one self-contained plugin directory with:
 - `hooks/entry.js` selecting `CONTEXTUAL_HARNESS` and loading `dist/hook.js`
   through a path relative to its own location,
 - the hooks file(s): `SessionStart`, `UserPromptSubmit`, `PreToolUse`,
-- the MCP config file(s) launching `dist/mcp.js`,
-- `skills/contextual-memory/SKILL.md`,
+- `skills/contextual-memory/SKILL.md` and `skills/memoria-memory/SKILL.md`,
+- the MCP config file(s) launching the bundled `dist/mcp.js` as `contextual`
+  and `memoria serve` as `memoria` (resolved from `PATH`; requires the Memoria
+  CLI and its owner config on the agent's machine),
 - `.claude-plugin/plugin.json` and `.codex-plugin/plugin.json`.
 
 Only the descriptor in `src/harness/claude.ts` / `codex.ts` differs: manifest
 paths, marketplace fields, the file names each harness reads, and how the MCP
 server is launched.
 
-The bundle references nothing outside itself, so it can be moved, copied or
-installed from any directory; `ctx plugin install` only chooses where to write
-it. The two harnesses launch its MCP server differently:
+The Contextual engine travels with the bundle. Memoria is installed separately
+and reads its own configuration. The two harnesses launch Contextual differently:
 
 - Claude Code expands `${CLAUDE_PLUGIN_ROOT}` in MCP arguments, so the config
   names `${CLAUDE_PLUGIN_ROOT}/dist/mcp.js` and the server keeps the project as
@@ -226,6 +230,34 @@ miss falls back to a session-scoped id rather than claiming a turn receipt.
 adapters, both hooks, the MCP request handling, the receipt spool and the
 generated bundle.
 
+## Memoria authority bridge
+
+Memoria is the owner-approved, Notion-backed memory authority; contextual is
+the local per-project RDF ledger. They are separate layers with no
+bidirectional sync:
+
+- `src/memoria.ts` invokes `memoria context --scope <scope> --json` with a
+  2.5 s timeout and `maxBuffer` cap, filters to `status: "active"` records and
+  renders a bounded `<memory-memoria read-only="true" ...>` block. IDs, scope,
+  authority, confidence, validity (`validFrom`/`validTo`), `staleAfter`,
+  provenance and source URL are preserved. Statements are escaped as data.
+- Scope defaults to `project:<lowercased-basename>`; Memoria inherits parent
+  path scopes and `global`. `CONTEXTUAL_MEMORIA_SCOPE` overrides it.
+- Injection points: `SessionStart` in `src/hook.ts` (Claude Code / Codex,
+  including after compaction), `before_agent_start` in
+  `.pi/extensions/contextual.ts`, and the OpenCode `context` hook (cached per
+  project for 60 s; `CONTEXTUAL_MEMORIA_TTL_MS` overrides).
+  `UserPromptSubmit` stays local so per-prompt hooks never wait on Notion.
+- Fail-open: missing binary, bad config, malformed JSON, network failure or
+  timeout yields no Memoria block and never fails the session. Set
+  `CONTEXTUAL_MEMORIA=off` to disable the bridge entirely;
+  `CONTEXTUAL_MEMORIA_BIN` points at a non-PATH executable.
+- Read-only: contextual never calls a Memoria write tool and never copies
+  Memoria records into `memory.nq`. Memoria writes happen only through
+  `memory_propose` / `memory_supersede` (candidates until the owner approves
+  them) on Memoria's own MCP server. The generated bundle mounts that server as
+  `memoria` (`command: "memoria", args: ["serve"]`) next to `contextual`.
+
 ## Feature parity across harnesses
 
 The memory engine and its guarantees are identical everywhere; only the
@@ -237,6 +269,8 @@ harness surface differs.
 | receipts on writes | tool-call entry id | message entry id | tool-use id (Claude Code) / PreToolUse `tool_use_id` spooled for the MCP server (Codex) |
 | `why` / `memory` views | `/why`, `/memory` commands | `/why`, `/memory` commands | `memory_why`, `memory_query` tools + skill |
 | rehydration before the model | `before_agent_start` | `context` hook | `SessionStart`, `UserPromptSubmit` hooks |
+| Memoria authority block | `before_agent_start` | `context` hook (60 s cache) | `SessionStart` hook |
+| Memoria MCP server | added with `pi mcp add memoria -- memoria serve` | configured in OpenCode | mounted by the generated bundle (`memoria serve`) |
 | KB-grounded compaction | replaces the summary | replaces the summary | not replaceable by a hook (both harnesses); `SessionStart(source=compact)` rehydrates instead |
 | background extraction | `agent_settled` | `session.idle` | not available: hooks have no model access; deliberate MCP writes replace it |
 | session ingestion / replay | `pi-session.ts` | `harness/opencode.ts` | `harness/claude.ts`, `harness/codex.ts` |

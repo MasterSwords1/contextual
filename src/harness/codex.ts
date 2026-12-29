@@ -18,7 +18,7 @@ interface CodexLine {
   payload?: Record<string, any>;
 }
 
-const MEMORY_TOOL = /(?:^|__)memory_(assert|supersede)$/;
+import { MEMORY_TOOL } from "./memory-tool.js";
 
 export function codexMemoryTool(name: string): ToolCall["tool"] | null {
   const m = MEMORY_TOOL.exec(name);

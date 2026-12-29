@@ -8,7 +8,7 @@
  *
  * Run: CONTEXTUAL_HARNESS=opencode npx tsx scripts/plugin-smoke-opencode.ts
  */
-import { existsSync, mkdtempSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
@@ -23,6 +23,10 @@ if (process.env.CONTEXTUAL_HARNESS !== "opencode") {
   );
   process.exit(2);
 }
+
+// Deterministic tests: never reach the owner's real Memoria/Notion workspace
+// from the smoke script. The dedicated Memoria case below enables a fake CLI.
+process.env.CONTEXTUAL_MEMORIA = "off";
 
 const { default: plugin } = await import("../src/harness/opencode-plugin.js");
 const { MemStore } = await import("../src/store.js");
@@ -361,6 +365,89 @@ check(
   inProject && !inServer,
   `project:${inProject} server:${inServer}`
 );
+
+// ---- Memoria authority: read-only, cached, never written to the ledger ----
+{
+  const memoriaProject = mkdtempSync(path.join(os.tmpdir(), "contextual-memoria-"));
+  const callsFile = path.join(memoriaProject, "memoria-calls.txt");
+  const fakeBin = path.join(memoriaProject, "fake-memoria.mjs");
+  const payload = {
+    scope: "project:contextual-memoria",
+    asOf: "2026-12-29T00:00:00.000Z",
+    records: [
+      {
+        id: "rec-oc-1",
+        key: "project.rule",
+        kind: "constraint",
+        title: "Rule",
+        statement: "Owner rule for the project",
+        scope: ["project:contextual-memoria", "global"],
+        status: "active",
+        authority: "owner",
+        confidence: 1,
+        tags: [],
+        validFrom: null,
+        validTo: null,
+        staleAfter: null,
+        provenance: "ses_owner",
+        sourceUrl: null,
+        recordedAt: null,
+        approvedAt: null,
+      },
+    ],
+  };
+  writeFileSync(
+    fakeBin,
+    `#!/usr/bin/env node\nimport { appendFileSync } from "node:fs";\nappendFileSync(${JSON.stringify(callsFile)}, "call\\n");\nprocess.stdout.write(JSON.stringify({...${JSON.stringify(payload)}, scope:process.argv[4]}));\n`,
+    "utf8"
+  );
+  chmodSync(fakeBin, 0o755);
+  const saved = { on: process.env.CONTEXTUAL_MEMORIA, bin: process.env.CONTEXTUAL_MEMORIA_BIN };
+  process.env.CONTEXTUAL_MEMORIA = "on";
+  delete process.env.CONTEXTUAL_MEMORIA_SCOPE;
+  process.env.CONTEXTUAL_MEMORIA_BIN = fakeBin;
+  const memoriaHooks = new Map<string, (event: any) => Promise<void> | void>();
+  const memoriaCtx: any = {
+    ...sessionCtx,
+    options: { memoryDir: path.join(memoriaProject, ".opencode/memory"), allowOutsideMemoryDir: true },
+    location: { directory: memoriaProject },
+    session: {
+      hook: async (name: string, cb: (event: any) => Promise<void> | void) => {
+        memoriaHooks.set(name, cb);
+        return registration;
+      },
+      get: async ({ sessionID }: any) => ({ location: { directory: sessionID === "other" ? projectDir : memoriaProject } }),
+    },
+  };
+  const memoriaCleanup = await (plugin as any).setup(memoriaCtx);
+  const mSystem1: any[] = [];
+  await memoriaHooks.get("context")!({ sessionID: "ses_memoria", agent: "build", system: mSystem1, messages: [], tools: {}, options: {} });
+  const mText1 = String(mSystem1[0]?.text ?? "");
+  const mSystem2: any[] = [];
+  await memoriaHooks.get("context")!({ sessionID: "ses_memoria", agent: "build", system: mSystem2, messages: [], tools: {}, options: {} });
+  const calls = readFileSync(callsFile, "utf8").trim().split("\n").filter(Boolean).length;
+  const other: any[] = [];
+  await memoriaHooks.get("context")!({ sessionID: "other", system: other });
+  check("shared ledger keeps distinct Memoria scopes", other[0]?.text.includes(`scope="project:${path.basename(projectDir).toLowerCase()}"`) === true);
+  await memoriaCleanup();
+  process.env.CONTEXTUAL_MEMORIA = saved.on ?? "off";
+  if (saved.bin === undefined) delete process.env.CONTEXTUAL_MEMORIA_BIN;
+  else process.env.CONTEXTUAL_MEMORIA_BIN = saved.bin;
+  check(
+    "context hook injects read-only Memoria authority",
+    mSystem1.length === 1 &&
+      mText1.includes("<memory-memoria") &&
+      mText1.includes("id: rec-oc-1") &&
+      mText1.includes("authority: owner") &&
+      mText1.includes("provenance: ses_owner"),
+    mText1.slice(0, 120)
+  );
+  check("Memoria authority is cached across model calls", mSystem2.length === 1 && calls === 1, `${calls} CLI call(s)`);
+  check(
+    "Memoria injection never creates or writes the local ledger",
+    !existsSync(path.join(memoriaProject, ".opencode", "memory", "memory.nq"))
+  );
+}
 
 // ---- cleanup persists -----------------------------------------------------
 await cleanup();

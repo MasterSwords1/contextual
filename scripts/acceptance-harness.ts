@@ -10,19 +10,31 @@
  */
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, existsSync, renameSync, rmSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, existsSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { parseClaudeSession } from "../src/harness/claude.js";
-import { parseCodexSession } from "../src/harness/codex.js";
+import { claudeMemoryTool, parseClaudeSession } from "../src/harness/claude.js";
+import { codexMemoryTool, parseCodexSession } from "../src/harness/codex.js";
 import { runHook } from "../src/hook.js";
 import { defaultContext, handleRequest, receiptFor } from "../src/mcp.js";
+import {
+  fetchMemoriaContext,
+  MEMORIA_SKILL,
+  memoriaScopeFor,
+  parseMemoriaContext,
+  renderMemoriaContext,
+} from "../src/memoria.js";
 import { writePluginBundle } from "../src/plugin.js";
 import { canonical } from "../src/queries.js";
 import { spoolReceipt, takeReceipt } from "../src/receipts.js";
 import { replay } from "../src/pi-session.js";
 import { MemStore } from "../src/store.js";
 import { HARNESS } from "../src/vocab.js";
+
+// The Memoria bridge is read-only and fail-open. Existing harness tests must
+// not reach a real Notion workspace through the owner's Memoria CLI; H10
+// exercises the bridge explicitly with a fake executable and injected data.
+process.env.CONTEXTUAL_MEMORIA = "off";
 
 let failures = 0;
 const check = (name: string, ok: boolean, note = "") => {
@@ -115,6 +127,12 @@ const memoryDir = path.join(project, ".pi", "memory");
   const pending = takeReceipt(dir, "assert", "s9");
   check("H4 PreToolUse spools receipt", res.stdout === "" && pending?.receipt === "call_42", JSON.stringify(pending));
   check("H4 spool is consumed once", takeReceipt(dir, "assert", "s9") === null);
+  for (const name of ["mcp__memoria__memory_supersede", "mcp__plugin_contextual_memoria__memory_supersede"]) {
+    await runHook({ hook_event_name: "PreToolUse", cwd: project, session_id: "s9", tool_name: name, tool_use_id: "foreign" });
+    assert.equal(takeReceipt(dir, "supersede", "s9"), null);
+    assert.equal(claudeMemoryTool(name), null);
+    assert.equal(codexMemoryTool(name), null);
+  }
 }
 
 // H4b: the spool is session-exact, first-in-first-out and time-bounded.
@@ -304,6 +322,14 @@ const memoryDir = path.join(project, ".pi", "memory");
       codexMcp.mcpServers?.contextual?.env?.CONTEXTUAL_PLUGIN_CWD === "1"
   );
   check(
+    "H6 mcp servers mount memoria alongside contextual",
+    ["claude", "codex"].every((kind) => {
+      const server = (kind === "claude" ? mcp : codexMcp).mcpServers?.memoria;
+      return server?.command === "memoria" && Array.isArray(server?.args) && server.args.length === 1 && server.args[0] === "serve";
+    }),
+    JSON.stringify({ claude: mcp.mcpServers?.memoria, codex: codexMcp.mcpServers?.memoria })
+  );
+  check(
     "H6 engine is mounted in the plugin",
     existsSync(path.join(plugin, "dist", "mcp.js")) &&
       existsSync(path.join(plugin, "dist", "hook.js")) &&
@@ -316,7 +342,18 @@ const memoryDir = path.join(project, ".pi", "memory");
   check("H6 no checkout path in the bundle", !generatedText.includes(contextualRoot) && !generatedText.includes(plugin));
   check(
     "H6 manifest references exist",
-    existsSync(path.join(plugin, codexManifest.hooks)) && existsSync(path.join(plugin, codexManifest.mcpServers)) && existsSync(path.join(plugin, "skills", "contextual-memory", "SKILL.md"))
+    existsSync(path.join(plugin, codexManifest.hooks)) &&
+      existsSync(path.join(plugin, codexManifest.mcpServers)) &&
+      existsSync(path.join(plugin, "skills", "contextual-memory", "SKILL.md")) &&
+      existsSync(path.join(plugin, "skills", "memoria-memory", "SKILL.md"))
+  );
+  check(
+    "H6 bundle ships the Memoria authority skill",
+    readFileSync(path.join(plugin, "skills", "memoria-memory", "SKILL.md"), "utf8") === MEMORIA_SKILL &&
+      MEMORIA_SKILL.includes("memory_context") &&
+      MEMORIA_SKILL.includes("memory_propose") &&
+      MEMORIA_SKILL.includes("memory_decide") &&
+      MEMORIA_SKILL.includes("parked")
   );
   check("H6 entry selects the harness", readFileSync(path.join(plugin, "hooks", "entry.js"), "utf8").includes("CONTEXTUAL_HARNESS"));
 
@@ -555,6 +592,223 @@ const memoryDir = path.join(project, ".pi", "memory");
   const ledger = readFileSync(path.join(proj, ".codex", "memory", "memory.nq"), "utf8");
   const survived = new Set([...ledger.matchAll(/ex#parallel-[0-9]+/g)].map((m) => m[0]));
   check("H9 concurrent MCP writes all survive", survived.size === 6, `${survived.size}/6`);
+}
+
+// H10: Memoria read-only authority bridge.
+// The bridge reads `memoria context --scope <scope> --json`, preserves IDs,
+// scope, authority, validity and provenance, filters non-active records,
+// serializes statements as data and fails open on every error path. It never
+// writes to Memoria and never copies records into the local ledger.
+{
+  const fakeDir = temp("memoria-fake");
+  const argsFile = path.join(fakeDir, "args.json");
+  const fakeBin = path.join(fakeDir, "memoria");
+  const payload = {
+    scope: path.basename(project).toLowerCase(),
+    asOf: "2026-12-29T00:00:00.000Z",
+    records: [
+      {
+        id: "rec-1",
+        key: "project.rule",
+        kind: "constraint",
+        title: "Rule",
+        statement: "Use <safe> text\nsecond line",
+        scope: ["project:my-project", "global"],
+        status: "active",
+        authority: "owner",
+        confidence: 0.95,
+        tags: ["smoke"],
+        validFrom: "2026-01-01",
+        validTo: null,
+        staleAfter: "2027-01-01",
+        provenance: "ses_1",
+        sourceUrl: "https://example.com/src",
+        recordedAt: "2026-01-01T00:00:00.000Z",
+        approvedAt: "2026-01-01T00:00:00.000Z",
+      },
+      { id: "rec-candidate", kind: "fact", scope: ["global"], statement: "candidate must never leak", status: "candidate" },
+      { id: "expired", kind: "fact", scope: ["global"], statement: "expired", status: "active", validTo: "2026-12-29" },
+      { id: "other", kind: "fact", scope: ["project:other"], statement: "foreign", status: "active" },
+      { id: "rec-rejected", statement: "rejected must never leak", status: "rejected" },
+      { id: "rec-malformed" },
+    ],
+  };
+  writeFileSync(
+    fakeBin,
+    `#!/usr/bin/env node\nimport { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(argsFile)}, JSON.stringify(process.argv.slice(2)));\nconst scopeIndex = process.argv.indexOf("--scope");\nconst scope = scopeIndex >= 0 ? process.argv[scopeIndex + 1] : "";\nconst payload = ${JSON.stringify(payload)};\npayload.scope = scope;\nprocess.stdout.write(JSON.stringify(payload));\n`,
+    "utf8"
+  );
+  chmodSync(fakeBin, 0o755);
+
+  check(
+    "H10 scope derives from the project directory",
+    memoriaScopeFor("/tmp/My Project") === "project:my-project" && memoriaScopeFor("/tmp/alpha") === "project:alpha",
+    `${memoriaScopeFor("/tmp/My Project")} / ${memoriaScopeFor("/tmp/alpha")}`
+  );
+
+  const saved = {
+    off: process.env.CONTEXTUAL_MEMORIA,
+    bin: process.env.CONTEXTUAL_MEMORIA_BIN,
+    scope: process.env.CONTEXTUAL_MEMORIA_SCOPE,
+  };
+  try {
+    process.env.CONTEXTUAL_MEMORIA = "on";
+    process.env.CONTEXTUAL_MEMORIA_BIN = fakeBin;
+    process.env.CONTEXTUAL_MEMORIA_SCOPE = "project:my-project";
+    const memoria = await fetchMemoriaContext({ projectDir: project, timeoutMs: 5000 });
+    const args = JSON.parse(readFileSync(argsFile, "utf8"));
+    check(
+      "H10 CLI bridge reads the scoped JSON context",
+      Array.isArray(args) &&
+        args[0] === "context" &&
+        args.includes("--scope") &&
+        args[args.indexOf("--scope") + 1] === "project:my-project" &&
+        args.includes("--json") &&
+        memoria?.scope === "project:my-project" &&
+        memoria?.records.length === 1 &&
+        memoria.records[0].id === "rec-1",
+      JSON.stringify({ args, scope: memoria?.scope, records: memoria?.records.length })
+    );
+    check(
+      "H10 bridge preserves authority fields and drops non-active records",
+      memoria?.records.every((r) => r.status === "active") === true &&
+        memoria.records[0].scope.join(",") === "project:my-project,global" &&
+        memoria.records[0].authority === "owner" &&
+        memoria.records[0].validFrom === "2026-01-01" &&
+        memoria.records[0].validTo === null &&
+        memoria.records[0].staleAfter === "2027-01-01" &&
+        memoria.records[0].provenance === "ses_1" &&
+        !JSON.stringify(memoria).includes("candidate")
+    );
+    const rendered = renderMemoriaContext(memoria!);
+    check(
+      "H10 rendered authority block cites id, scope, authority, validity and provenance",
+      rendered.includes("<memory-memoria read-only=\"true\" authority=\"owner-approved\"") &&
+        rendered.includes("id: rec-1") &&
+        rendered.includes("scope: project:my-project,global") &&
+        rendered.includes("authority: owner") &&
+        rendered.includes("valid: 2026-01-01..open") &&
+        rendered.includes("staleAfter: 2027-01-01") &&
+        rendered.includes("provenance: ses_1") &&
+        rendered.includes("sourceUrl: https://example.com/src") &&
+        rendered.includes("Never copy Memoria records into the contextual ledger") &&
+        !rendered.includes("candidate must never leak")
+    );
+    check(
+      "H10 stored statements are escaped as data",
+      !rendered.includes("Use <safe>") && rendered.includes("Use \\u003csafe\\u003e text\\nsecond line"),
+      rendered.split("\n").find((l) => l.includes("rec-1")) ?? ""
+    );
+    const twoRecords = { ...memoria!, records: [...memoria!.records, { ...memoria!.records[0], id: "rec-2", key: "project.rule2" }] };
+    const clipped = renderMemoriaContext(twoRecords, { maxRecords: 1 });
+    check(
+      "H10 rendering is bounded",
+      clipped.includes("id: rec-1") && !clipped.includes("id: rec-2") && clipped.includes("1 more Memoria record(s) omitted"),
+      clipped.slice(-120)
+    );
+
+    process.env.CONTEXTUAL_MEMORIA_SCOPE = "project:custom";
+    await fetchMemoriaContext({ projectDir: project, timeoutMs: 5000 });
+    const args2 = JSON.parse(readFileSync(argsFile, "utf8"));
+    check(
+      "H10 explicit scope override is honored",
+      args2[args2.indexOf("--scope") + 1] === "project:custom",
+      JSON.stringify(args2)
+    );
+    delete process.env.CONTEXTUAL_MEMORIA_SCOPE;
+
+    // Hook integration: SessionStart carries both layers and leaves the ledger alone.
+    const ledgerBefore = readFileSync(path.join(memoryDir, "memory.nq"), "utf8");
+    const hookRes = await runHook({ hook_event_name: "SessionStart", cwd: project, source: "startup" }, { dir: memoryDir });
+    const hookText = String(JSON.parse(hookRes.stdout).hookSpecificOutput?.additionalContext ?? "");
+    check(
+      "H10 SessionStart injects contextual and Memoria authority together",
+      hookText.includes("<memory-contextual>") &&
+        hookText.includes("ex:hook-fact") &&
+        hookText.includes("<memory-memoria") &&
+        hookText.includes("id: rec-1") &&
+        hookText.includes("Use \\u003csafe\\u003e text"),
+      hookText.slice(0, 120)
+    );
+    check("H10 bridge never writes to the contextual ledger", readFileSync(path.join(memoryDir, "memory.nq"), "utf8") === ledgerBefore);
+
+    const promptRes = await runHook(
+      { hook_event_name: "UserPromptSubmit", cwd: project, prompt: "hook-fact" },
+      { dir: memoryDir }
+    );
+    check(
+      "H10 UserPromptSubmit stays local (no per-prompt Memoria latency)",
+      promptRes.stdout.includes("ex:hook-fact") && !promptRes.stdout.includes("<memory-memoria"),
+      promptRes.stdout.slice(0, 120)
+    );
+
+    const memoriaOnlyDir = temp("memoria-only");
+    const injected = {
+      scope: "project:my-project",
+      asOf: "2026-12-29T00:00:00.000Z",
+      records: [
+        {
+          id: "rec-injected",
+          key: "global.rule",
+          kind: "rule",
+          title: "",
+          statement: "Global owner rule",
+          scope: ["global"],
+          status: "active",
+          authority: "owner",
+          confidence: 1,
+          tags: [],
+          validFrom: null,
+          validTo: null,
+          staleAfter: null,
+          provenance: "ses_owner",
+          sourceUrl: null,
+          recordedAt: null,
+          approvedAt: null,
+        },
+      ],
+    };
+    const onlyRes = await runHook(
+      { hook_event_name: "SessionStart", cwd: memoriaOnlyDir, source: "startup" },
+      { dir: path.join(memoriaOnlyDir, ".pi", "memory"), memoria: injected }
+    );
+    const onlyText = String(JSON.parse(onlyRes.stdout).hookSpecificOutput?.additionalContext ?? "");
+    check(
+      "H10 Memoria is injected even when the local ledger is empty",
+      onlyText.includes("<memory-memoria") && onlyText.includes("rec-injected") && !onlyText.includes("<memory-contextual>"),
+      onlyText.slice(0, 100)
+    );
+    const offRes = await runHook(
+      { hook_event_name: "SessionStart", cwd: memoriaOnlyDir, source: "startup" },
+      { dir: path.join(memoriaOnlyDir, ".pi", "memory"), memoria: null }
+    );
+    check("H10 injected Memoria can be disabled", offRes.stdout === "");
+
+    // Fail-open paths: disabled, missing binary, malformed JSON, timeout.
+    process.env.CONTEXTUAL_MEMORIA = "off";
+    check("H10 disabled bridge returns null", (await fetchMemoriaContext({ projectDir: project })) === null);
+    process.env.CONTEXTUAL_MEMORIA = "on";
+    process.env.CONTEXTUAL_MEMORIA_BIN = "/nonexistent/memoria-binary";
+    check("H10 missing binary fails open", (await fetchMemoriaContext({ projectDir: project, timeoutMs: 500 })) === null);
+    process.env.CONTEXTUAL_MEMORIA_BIN = path.join(fakeDir, "malformed");
+    writeFileSync(process.env.CONTEXTUAL_MEMORIA_BIN, "#!/bin/sh\necho 'not json'\n", "utf8");
+    chmodSync(process.env.CONTEXTUAL_MEMORIA_BIN, 0o755);
+    check("H10 malformed output fails open", (await fetchMemoriaContext({ projectDir: project, timeoutMs: 500 })) === null);
+    process.env.CONTEXTUAL_MEMORIA_BIN = path.join(fakeDir, "slow");
+    writeFileSync(process.env.CONTEXTUAL_MEMORIA_BIN, "#!/bin/sh\nsleep 5\necho '{}'\n", "utf8");
+    chmodSync(process.env.CONTEXTUAL_MEMORIA_BIN, 0o755);
+    const started = Date.now();
+    const timed = await fetchMemoriaContext({ projectDir: project, timeoutMs: 150 });
+    check("H10 timeout fails open promptly", timed === null && Date.now() - started < 2000, `${Date.now() - started}ms`);
+    check("H10 parser rejects malformed shapes", parseMemoriaContext("[]") === null && parseMemoriaContext("{}") === null);
+  } finally {
+    if (saved.off === undefined) delete process.env.CONTEXTUAL_MEMORIA;
+    else process.env.CONTEXTUAL_MEMORIA = saved.off;
+    if (saved.bin === undefined) delete process.env.CONTEXTUAL_MEMORIA_BIN;
+    else process.env.CONTEXTUAL_MEMORIA_BIN = saved.bin;
+    if (saved.scope === undefined) delete process.env.CONTEXTUAL_MEMORIA_SCOPE;
+    else process.env.CONTEXTUAL_MEMORIA_SCOPE = saved.scope;
+  }
 }
 
 console.log(failures ? `\n${failures} failure(s)` : "\nall harness checks passed");

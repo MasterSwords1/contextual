@@ -20,6 +20,7 @@ import { HARNESS } from "../../dist/vocab.js";
 import { canonical, stale } from "../../dist/queries.js";
 import { kbCompaction } from "../../dist/compaction.js";
 import { runExtraction, type Candidate } from "../../dist/extract.js";
+import { fetchMemoriaContext, renderMemoriaContext } from "../../dist/memoria.js";
 import { QueryEngine } from "@comunica/query-sparql";
 
 const MEM_DIR = join(process.cwd(), HARNESS.memoryDir);
@@ -156,14 +157,26 @@ export default function (pi: ExtensionAPI) {
     if (rehydrated || event.messageType !== "user") return;
     rehydrated = true;
     const live = await canonical(loadKb());
-    if (live.length === 0) return;
-    const rendered = live
-      .map((f) => `- ${f.s} ${f.p} ${f.o}  (${HARNESS.receiptPrefix}${f.entryIds.join(", ")})`)
-      .join("\n");
+    const blocks: string[] = [];
+    if (live.length > 0) {
+      const rendered = live
+        .map((f) => `- ${f.s} ${f.p} ${f.o}  (${HARNESS.receiptPrefix}${f.entryIds.join(", ")})`)
+        .join("\n");
+      blocks.push(
+        `<memory-contextual>\nWhat previous sessions recorded; each line cites the pi session entry it came from:\n${rendered}\n</memory-contextual>`
+      );
+    }
+    // Memoria authority is read-only and fail-open: if the CLI, config or
+    // network is unavailable the session still starts with local memory only.
+    try {
+      const memoria = await fetchMemoriaContext({ projectDir: process.cwd() });
+      if (memoria?.records.length) blocks.push(renderMemoriaContext(memoria));
+    } catch {}
+    if (blocks.length === 0) return;
     return {
       message: {
         customType: "contextual-knowledge",
-        content: `<memory-contextual>\nWhat previous sessions recorded; each line cites the pi session entry it came from:\n${rendered}\n</memory-contextual>`,
+        content: blocks.join("\n\n"),
         display: false,
       },
     };

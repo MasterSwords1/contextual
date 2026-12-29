@@ -1,4 +1,4 @@
-const MEMORY_TOOL = /(?:^|__)memory_(assert|supersede)$/;
+import { MEMORY_TOOL } from "./memory-tool.js";
 export function codexMemoryTool(name) {
     const m = MEMORY_TOOL.exec(name);
     if (!m)

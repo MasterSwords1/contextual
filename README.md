@@ -9,8 +9,8 @@ Sharing knowledge across agents and projects is the downstream **[contextual-hub
 ## Quickstart
 
 ```bash
-# pi package (extension + tools + compaction + rehydration)
-pi install git:github.com/mathematikoi/contextual  # from source; npm publish pending
+# From this checkout, after npm install and npm run build
+pi install ./
 CONTEXTUAL_EXTRACT=on pi        # background extraction, gated (default off)
 
 # OpenCode plugin (npm publish pending: install the package, then point OpenCode at it)
@@ -21,6 +21,7 @@ npm pack && npm install ./contextual-memory-0.0.1.tgz
 ctx plugin install                # writes ~/.contextual/plugin and prints the commands
 claude plugin marketplace add ~/.contextual/plugin && claude plugin install contextual@contextual
 codex plugin marketplace add ~/.contextual/plugin && codex plugin add contextual@contextual
+# In Codex, review and trust the installed Contextual hooks via /hooks.
 
 # CLI (after npm install / npm link)
 ctx knowledge                   # what memory holds, each fact citing its turn
@@ -36,6 +37,35 @@ ctx studio                      # visual graph editor
 
 Requires a configured model provider (extraction uses the session model).
 Memory lives in the harness workspace per project (`.pi/memory/` on pi) — line-oriented N-Quads, git-diffable.
+
+### Memoria authority alongside contextual
+
+[Memoria](https://github.com/MasterSwords1/memoria) is a separate, Notion-backed
+owner-approved memory authority (global + `project:<slug>` scopes, MCP tools
+`memory_context` / `memory_search` / `memory_propose` / `memory_decide`).
+When the `memoria` CLI is on `PATH`, contextual gives every harness a
+read-only authority bridge in addition to its local RDF ledger:
+
+- Claude Code / Codex hooks inject `<memory-memoria>` on `SessionStart`
+  (including after compaction); pi injects it in `before_agent_start`; the
+  OpenCode plugin injects it from the `context` hook, cached for 60 seconds.
+- The bridge runs `memoria context --scope project:<project-slug> --json`
+  (inheriting parent path scopes and `global`), renders IDs, scope, authority,
+  validity and provenance, drops non-active records, escapes stored text as
+  data and fails open (2.5 s timeout, no CLI/config/network = no block).
+- It never writes to Memoria and never copies Memoria records into the local
+  ledger. Agents read/write Memoria only through Memoria's own MCP tools, and
+  proposals stay candidates until the owner approves them.
+- The generated Claude Code / Codex plugin bundle mounts `memoria serve` in
+  its MCP config and ships `skills/memoria-memory/SKILL.md`, so installing the
+  contextual bundle gives both memory layers.
+
+Environment overrides: `CONTEXTUAL_MEMORIA=off` disables the bridge,
+`CONTEXTUAL_MEMORIA_SCOPE` overrides the derived scope, and
+`CONTEXTUAL_MEMORIA_BIN` points at a non-PATH `memoria` executable.
+These options affect the bridge only. The bundled MCP server still needs
+`memoria` on `PATH`. Pi and OpenCode use their own Memoria MCP registrations.
+See the [three-way comparison](docs/memory-comparison.md) for measured startup costs.
 
 ## OpenCode plugin
 
@@ -88,6 +118,7 @@ src/harness/        harness-neutral adapter contract, registry, and the pi,
                     OpenCode, Claude Code and Codex adapters
                     (see docs/harness-adapters.md)
 src/hook.ts         harness-neutral hook handler: rehydrate memory, spool receipts
+src/memoria.ts      read-only Memoria authority bridge + bundle skill text
 src/mcp.ts          MCP stdio server: memory_assert/supersede/query/why
 src/plugin.ts       generates the Claude Code / Codex plugin bundle
 src/receipts.ts     hook-to-MCP receipt spool

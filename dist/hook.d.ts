@@ -1,3 +1,4 @@
+import { type MemoriaContext } from "./memoria.js";
 export interface HookInput {
     hook_event_name?: string;
     session_id?: string;
@@ -17,7 +18,14 @@ export interface HookResult {
 }
 export declare function projectDirFor(input: HookInput): string;
 export declare function memoryDirFor(input: HookInput, override?: string): string;
-export declare function runHook(input: HookInput, opts?: {
+export interface HookOptions {
+    /** Override the memory directory (tests). */
     dir?: string;
-}): Promise<HookResult>;
+    /**
+     * Override the read-only Memoria bridge. `null` or `false` disables it;
+     * a function or pre-fetched context replaces the default CLI bridge.
+     */
+    memoria?: MemoriaContext | null | false | ((projectDir: string) => Promise<MemoriaContext | null>);
+}
+export declare function runHook(input: HookInput, opts?: HookOptions): Promise<HookResult>;
 export declare function main(): Promise<void>;

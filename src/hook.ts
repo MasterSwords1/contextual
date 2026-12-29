@@ -14,6 +14,7 @@
  * stays harness-native and SessionStart(source=compact) restores the context.
  */
 import { readFileSync } from "node:fs";
+import { MEMORY_TOOL } from "./harness/memory-tool.js";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { canonical, type Provenance } from "./queries.js";
@@ -21,6 +22,7 @@ import { recordProject } from "./plugin-state.js";
 import { spoolReceipt } from "./receipts.js";
 import { MemStore } from "./store.js";
 import { HARNESS } from "./vocab.js";
+import { fetchMemoriaContext, renderMemoriaContext, type MemoriaContext } from "./memoria.js";
 
 export interface HookInput {
   hook_event_name?: string;
@@ -77,19 +79,50 @@ function render(facts: Provenance[], shown: number, total: number): string {
     .slice(0, shown)
     .map((f) => `- ${asData(f.s)} ${asData(f.p)} ${asData(f.o)} (${HARNESS.receiptPrefix}${f.entryIds.map(asData).join(", ")})`);
   const body = [
+    `<memory-contextual>`,
     `contextual memory — ${total} live fact${total === 1 ? "" : "s"} for this project.`,
     ...lines,
     total > shown ? `… ${total - shown} more; use memory_query to search.` : "",
     "These are recorded decisions and constraints with receipts. Do not restate them as new facts.",
+    `</memory-contextual>`,
   ]
     .filter(Boolean)
     .join("\n");
-  return body.length > MAX_CHARS ? body.slice(0, MAX_CHARS) + "\n… (truncated)" : body;
+  return body.length > MAX_CHARS ? body.slice(0, MAX_CHARS) + "\n… (truncated)\n</memory-contextual>" : body;
 }
+
+export interface HookOptions {
+  /** Override the memory directory (tests). */
+  dir?: string;
+  /**
+   * Override the read-only Memoria bridge. `null` or `false` disables it;
+   * a function or pre-fetched context replaces the default CLI bridge.
+   */
+  memoria?: MemoriaContext | null | false | ((projectDir: string) => Promise<MemoriaContext | null>);
+}
+
+async function loadMemoria(projectDir: string, opts: HookOptions): Promise<MemoriaContext | null> {
+  if (opts.memoria === null || opts.memoria === false) return null;
+  if (typeof opts.memoria === "function") {
+    try {
+      return await opts.memoria(projectDir);
+    } catch {
+      return null;
+    }
+  }
+  if (opts.memoria !== undefined) return opts.memoria;
+  try {
+    return await fetchMemoriaContext({ projectDir });
+  } catch {
+    return null;
+  }
+}
+
+const joinBlocks = (blocks: string[]): string => blocks.filter(Boolean).join("\n\n");
 
 /** Facts whose subject, predicate or object shares a word with the prompt. */
 function relevant(facts: Provenance[], prompt: string): Provenance[] {
-  const tokens = new Set(prompt.toLowerCase().match(/[a-z0-9][a-z0-9_-]{2,}/g) ?? []);
+  const tokens = new Set(prompt.toLowerCase().match(/[a-z0-9]{3,}/g) ?? []);
   if (!tokens.size) return [];
   return facts.filter((f) =>
     [f.s, f.p, f.o].some((v) =>
@@ -109,17 +142,19 @@ const additional = (event: string, text: string): HookResult => ({
 
 const silent = (): HookResult => ({ exitCode: 0, stdout: "" });
 
-/** `memory_assert` / `memory_supersede`, with or without a plugin scope. */
-const MEMORY_TOOL = /(?:^|__)memory_(assert|supersede)$/;
-
-export async function runHook(input: HookInput, opts: { dir?: string } = {}): Promise<HookResult> {
+export async function runHook(input: HookInput, opts: HookOptions = {}): Promise<HookResult> {
   const event = input.hook_event_name ?? "";
   const dir = memoryDirFor(input, opts.dir);
 
   if (event === "SessionStart") {
     const facts = await canonical(loadKb(dir));
-    if (!facts.length) return silent();
-    return additional(event, render(facts, MAX_SESSION_FACTS, facts.length));
+    const projectDir = projectDirFor(input);
+    const memoria = await loadMemoria(projectDir, opts);
+    const blocks: string[] = [];
+    if (facts.length) blocks.push(render(facts, MAX_SESSION_FACTS, facts.length));
+    if (memoria?.records.length) blocks.push(renderMemoriaContext(memoria));
+    const text = joinBlocks(blocks);
+    return text ? additional(event, text) : silent();
   }
 
   if (event === "UserPromptSubmit") {

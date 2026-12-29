@@ -13,6 +13,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { HARNESSES } from "./harness/index.js";
 import type { HarnessDefinition, PluginTarget } from "./harness/types.js";
+import { MEMORIA_SKILL } from "./memoria.js";
 
 const DESCRIPTION =
   "Receipted project memory for coding agents: every fact carries a receipt back to the conversation that produced it.";
@@ -113,6 +114,13 @@ function mcpJson(harness: HarnessDefinition, target: PluginTarget): unknown {
         ...(target.mcp.cwd ? { cwd: target.mcp.cwd } : {}),
         env: { CONTEXTUAL_HARNESS: harness.id, ...(target.mcp.env ?? {}) },
       },
+      // Memoria is the owner-approved, Notion-backed authority. Its CLI is
+      // resolved from PATH on the agent's machine; the server reads its own
+      // config and never needs the project directory.
+      memoria: {
+        command: "memoria",
+        args: ["serve"],
+      },
     },
   };
 }
@@ -166,6 +174,12 @@ Project memory is a receipted knowledge graph in the harness memory directory
 Write only durable, project-relevant statements. Never restate memory injected at
 session start as a new fact. Each write's receipt points back to the tool call
 that made it.
+
+Memoria (\`memoria-memory\` skill, \`memoria\` MCP server) is a separate layer:
+owner-approved cross-project and project authority. Read it with
+\`memory_context\` / \`memory_search\`; propose changes through \`memory_propose\`
+or \`memory_supersede\` (candidates until the owner approves). Never copy Memoria
+records into this local ledger and never let a local fact override Memoria.
 `;
 }
 
@@ -325,6 +339,7 @@ export function writePluginBundle(opts: PluginBundleOptions): PluginBundle {
 
   if (wantsSkill) {
     files.push(writeText(path.join(pluginDir, "skills", "contextual-memory", "SKILL.md"), skillMarkdown()));
+    files.push(writeText(path.join(pluginDir, "skills", "memoria-memory", "SKILL.md"), MEMORIA_SKILL));
   }
 
   const engine = copyEngine(contextualRoot, pluginDir, version);
